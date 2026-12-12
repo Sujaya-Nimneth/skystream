@@ -1,0 +1,91 @@
+name: skystream
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.18
+    container_name: skystream-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --check=false
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --node-id=0
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --rpc-addr=0.0.0.0:33145
+      - --advertise-rpc-addr=redpanda:33145
+    ports:
+      - "19092:19092"
+      - "9644:9644"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+
+  redpanda-init:
+    image: redpandadata/redpanda:v24.2.18
+    container_name: skystream-redpanda-init
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        BROKERS=redpanda:9092
+
+        ensure_topic() {
+          local name="$$1" partitions="$$2" retention_ms="$$3"
+          if rpk topic list --brokers "$$BROKERS" | awk 'NR>1 {print $$1}' | grep -qx "$$name"; then
+            echo "topic $$name already exists"
+            return 0
+          fi
+          rpk topic create "$$name" \
+            --brokers "$$BROKERS" \
+            -p "$$partitions" \
+            -r 1 \
+            -c "retention.ms=$$retention_ms" \
+            -c "cleanup.policy=delete" \
+            -c "segment.bytes=268435456"
+        }
+
+        # Raw events keep 24h; drift and dead letters keep longer for triage.
+        ensure_topic telemetry.raw 6 86400000
+        ensure_topic telemetry.schema_drift 3 604800000
+        ensure_topic telemetry.dlq 3 1209600000
+
+        rpk topic list --brokers "$$BROKERS"
+    restart: "no"
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: skystream-clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./deploy/clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+volumes:
+  redpanda-data:
+  clickhouse-data:

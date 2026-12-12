@@ -147,6 +147,20 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  loadgen:
+    build:
+      context: .
+      args:
+        CMD: loadgen
+    profiles: ["bench"]
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+    environment:
+      SKYSTREAM_KAFKA_BROKERS: redpanda:9092
+      SKYSTREAM_LOG_LEVEL: info
+    restart: "no"
+
 volumes:
   redpanda-data:
   clickhouse-data:

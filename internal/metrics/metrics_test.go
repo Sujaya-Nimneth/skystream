@@ -83,6 +83,8 @@ func TestMetricsExposition(t *testing.T) {
 		"skystream_e2e_latency_ms_bucket",
 		"skystream_batch_size_bucket",
 		"skystream_clickhouse_flush_errors_total",
+		"process_resident_memory_bytes",
+		"process_cpu_seconds_total",
 	} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("exposition missing %s", name)

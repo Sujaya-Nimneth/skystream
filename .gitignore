@@ -1,0 +1,13 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Local environment
+.env
+.env.local
+
+# OS noise
+.DS_Store

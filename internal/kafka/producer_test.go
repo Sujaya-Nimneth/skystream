@@ -86,3 +86,15 @@ func TestProducerShutdownWithoutRecords(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 }
+
+func TestPublishToValidatesTopic(t *testing.T) {
+	p, err := NewProducer(TopicRaw, validOptions())
+	if err != nil {
+		t.Fatalf("NewProducer: %v", err)
+	}
+	defer p.client.Close()
+
+	if err := p.PublishTo(context.Background(), "", "a1b2c3", []byte(`{}`)); err == nil {
+		t.Error("expected empty topic error")
+	}
+}

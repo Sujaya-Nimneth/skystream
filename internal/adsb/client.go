@@ -350,7 +350,10 @@ func parseFeed(body []byte, region Region, ingestedAt time.Time) ([]TelemetryEnv
 		if meta.Now != nil {
 			observed = *meta.Now
 		}
-		eventTime := time.Unix(0, int64(observed*float64(time.Second)))
+		eventTime := parseObservedTime(observed)
+		if eventTime.IsZero() {
+			eventTime = ingestedAt
+		}
 		icao24 := strings.ToLower(meta.Hex)
 
 		envs = append(envs, TelemetryEnvelope{
@@ -363,6 +366,19 @@ func parseFeed(body []byte, region Region, ingestedAt time.Time) ([]TelemetryEnv
 		})
 	}
 	return envs, skipped, nil
+}
+
+// parseObservedTime accepts seconds or milliseconds since the epoch. The
+// adsb.lol v2 feed reports milliseconds; other feeds use seconds.
+func parseObservedTime(value float64) time.Time {
+	switch {
+	case value <= 0:
+		return time.Time{}
+	case value >= 1e11:
+		return time.UnixMilli(int64(value))
+	default:
+		return time.Unix(0, int64(value*float64(time.Second)))
+	}
 }
 
 func parseRetryAfter(value string, now time.Time) time.Duration {

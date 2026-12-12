@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>skystream · live pipeline</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="name">skystream</span>
+    <span class="tag">live telemetry pipeline</span>
+  </div>
+  <div class="status">
+    <span id="conn-dot" class="dot connecting" aria-hidden="true"></span>
+    <span id="conn-label">connecting</span>
+    <span class="sep">/</span>
+    <span id="clock" class="mono">--:--:--</span>
+  </div>
+</header>
+
+<main>
+  <section class="kpis" aria-label="key metrics">
+    <article class="kpi">
+      <div class="label">Live throughput</div>
+      <div class="value"><span id="kpi-throughput">0</span><span class="unit">ev/s</span></div>
+      <div class="sub" id="kpi-events">no events yet</div>
+    </article>
+    <article class="kpi">
+      <div class="label">p50 latency</div>
+      <div class="value"><span id="kpi-p50">0</span><span class="unit">ms</span></div>
+      <div class="sub">end to end</div>
+    </article>
+    <article class="kpi">
+      <div class="label">p95 latency</div>
+      <div class="value"><span id="kpi-p95">0</span><span class="unit">ms</span></div>
+      <div class="sub">end to end</div>
+    </article>
+    <article class="kpi">
+      <div class="label">p99 latency</div>
+      <div class="value"><span id="kpi-p99">0</span><span class="unit">ms</span></div>
+      <div class="sub" id="kpi-max">max 0 ms</div>
+    </article>
+    <article class="kpi">
+      <div class="label">Consumer lag</div>
+      <div class="value"><span id="kpi-lag">0</span><span class="unit">msgs</span></div>
+      <div class="sub">processor group</div>
+    </article>
+    <article class="kpi">
+      <div class="label">DLQ rate</div>
+      <div class="value"><span id="kpi-dlq">0</span><span class="unit">%</span></div>
+      <div class="sub" id="kpi-dlq-count">0 dead letters</div>
+    </article>
+    <article class="kpi">
+      <div class="label">Active aircraft</div>
+      <div class="value"><span id="kpi-aircraft">0</span></div>
+      <div class="sub" id="kpi-traffic">airborne — · ground —</div>
+    </article>
+  </section>
+
+  <section class="panel chart-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Latency &amp; throughput</h2>
+        <span class="hint">rolling 15 minutes · 1s refresh</span>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span class="key p50"></span>p50
+        <span class="key p95"></span>p95
+        <span class="key p99"></span>p99
+        <span class="key eps"></span>events/s
+      </div>
+    </div>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+  </section>
+
+  <section class="grid">
+    <article class="panel feed">
+      <div class="panel-head">
+        <div><h2>Schema drift</h2><span class="hint">deduplicated alerts</span></div>
+        <span class="count" id="drift-count">0</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Kind</th><th>Field</th><th>Types</th><th class="num">Count</th><th>Sample</th></tr></thead>
+          <tbody id="drift-body"><tr class="empty"><td colspan="6">waiting for drift alerts</td></tr></tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel feed">
+      <div class="panel-head">
+        <div><h2>DLQ inspector</h2><span class="hint">dead-lettered records</span></div>
+        <span class="count" id="dlq-count">0</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Reason</th><th>Part/Off</th><th>Message</th><th>Payload</th></tr></thead>
+          <tbody id="dlq-body"><tr class="empty"><td colspan="5">no dead letters</td></tr></tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <footer class="foot">
+    <span>clickhouse · redpanda · 15m window</span>
+    <span id="foot-updated">—</span>
+  </footer>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

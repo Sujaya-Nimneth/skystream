@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -504,5 +505,34 @@ func TestConcurrentBatches(t *testing.T) {
 		if offsets[partition] != 1 {
 			t.Errorf("partition %d offset = %d", partition, offsets[partition])
 		}
+	}
+}
+
+func TestRejectsAbsurdEnvelopeTimestamps(t *testing.T) {
+	p, h := newHarness(t, time.Minute)
+	at := h.clock.Now()
+	blob, err := json.Marshal(adsb.TelemetryEnvelope{
+		EventID:      adsb.EventID("a1b2c3", 0, at),
+		ICAO24:       "a1b2c3",
+		Source:       "test",
+		IngestedAtNS: math.MaxInt64,
+		EventTimeNS:  math.MaxInt64,
+		RawPayload:   []byte(validRaw),
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := p.ProcessBatch(context.Background(), []Record{record(0, 0, blob)}); err != nil {
+		t.Fatalf("ProcessBatch: %v", err)
+	}
+	rows, _ := h.telemetry.snapshot()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	if rows[0].IngestedAtNS != at.UnixNano() {
+		t.Errorf("ingested_at_ns = %d, want %d", rows[0].IngestedAtNS, at.UnixNano())
+	}
+	if rows[0].EventTime.UnixNano() != at.UnixNano() {
+		t.Errorf("event_time = %v, want %v", rows[0].EventTime, at)
 	}
 }

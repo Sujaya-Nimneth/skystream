@@ -242,19 +242,30 @@ type ingested struct {
 
 // unwrap reads the TelemetryEnvelope written by the ingestor. Bare aircraft
 // payloads are accepted for local testing.
+// maxEventTimeNS bounds event timestamps to the year 2100. Upstream feeds that
+// report milliseconds as seconds overflow int64; those values are ignored.
+const maxEventTimeNS = int64(4102444800) * int64(time.Second)
+
 func (p *Processor) unwrap(rec Record) ingested {
 	var env adsb.TelemetryEnvelope
 	if err := json.Unmarshal(rec.Value, &env); err == nil && len(env.RawPayload) > 0 {
-		at := p.cfg.Now()
-		if env.IngestedAtNS > 0 {
+		now := p.cfg.Now()
+		at := now
+		ingestedNS := int64(0)
+		if env.IngestedAtNS > 0 && env.IngestedAtNS <= now.Add(time.Hour).UnixNano() {
 			at = time.Unix(0, env.IngestedAtNS)
+			ingestedNS = env.IngestedAtNS
+		}
+		eventTimeNS := int64(0)
+		if env.EventTimeNS > 0 && env.EventTimeNS <= maxEventTimeNS {
+			eventTimeNS = env.EventTimeNS
 		}
 		return ingested{
 			raw:          env.RawPayload,
 			ingestedAt:   at,
-			ingestedAtNS: env.IngestedAtNS,
+			ingestedAtNS: ingestedNS,
 			eventID:      env.EventID,
-			eventTimeNS:  env.EventTimeNS,
+			eventTimeNS:  eventTimeNS,
 		}
 	}
 	return ingested{raw: rec.Value, ingestedAt: p.cfg.Now()}

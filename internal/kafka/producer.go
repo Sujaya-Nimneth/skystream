@@ -41,6 +41,15 @@ func NewProducer(topic string, o Options) (*Producer, error) {
 // icao24 so all updates for an aircraft stay ordered on one partition.
 // Publish is asynchronous; delivery errors surface from Flush or Shutdown.
 func (p *Producer) Publish(ctx context.Context, key string, value []byte) error {
+	return p.PublishTo(ctx, p.topic, key, value)
+}
+
+// PublishTo enqueues one record on an explicit topic. The processor uses it to
+// route schema-drift and DLQ records through a single producer.
+func (p *Producer) PublishTo(ctx context.Context, topic, key string, value []byte) error {
+	if strings.TrimSpace(topic) == "" {
+		return errors.New("producer: topic must not be empty")
+	}
 	if strings.TrimSpace(key) == "" {
 		return errors.New("producer: partition key must not be empty")
 	}
@@ -48,7 +57,7 @@ func (p *Producer) Publish(ctx context.Context, key string, value []byte) error 
 		return errors.New("producer: value must not be empty")
 	}
 	p.client.Produce(ctx, &kgo.Record{
-		Topic: p.topic,
+		Topic: topic,
 		Key:   []byte(key),
 		Value: value,
 	}, func(_ *kgo.Record, err error) {

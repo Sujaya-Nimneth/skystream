@@ -138,3 +138,84 @@ func TestValidateReportsAllErrors(t *testing.T) {
 		t.Errorf("expected both errors, got %q", err)
 	}
 }
+
+func TestADSBDefaults(t *testing.T) {
+	cfg, err := Load(lookupFrom(nil))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ADSB.BaseURL != "https://api.adsb.lol" || cfg.ADSB.Mode != "auto" {
+		t.Errorf("adsb = %q/%q", cfg.ADSB.BaseURL, cfg.ADSB.Mode)
+	}
+	if len(cfg.ADSB.Regions) != 3 {
+		t.Fatalf("regions = %d, want 3", len(cfg.ADSB.Regions))
+	}
+	if cfg.ADSB.Regions[0].Name != "london" || cfg.ADSB.Regions[0].RadiusNM != 250 {
+		t.Errorf("first region = %+v", cfg.ADSB.Regions[0])
+	}
+	if cfg.Kafka.Compression != "zstd" || cfg.Kafka.ProducerLinger != 5*time.Millisecond {
+		t.Errorf("producer defaults = %q/%v", cfg.Kafka.Compression, cfg.Kafka.ProducerLinger)
+	}
+}
+
+func TestADSBOverrides(t *testing.T) {
+	cfg, err := Load(lookupFrom(map[string]string{
+		"SKYSTREAM_ADSB_BASE_URL":      "http://localhost:9999",
+		"SKYSTREAM_ADSB_MODE":          "synthetic",
+		"SKYSTREAM_ADSB_POLL_INTERVAL": "2s",
+		"SKYSTREAM_ADSB_HTTP_TIMEOUT":  "3s",
+		"SKYSTREAM_ADSB_REGIONS":       "paris:48.8566,2.3522,150;tokyo:35.6762,139.6503,200",
+		"SKYSTREAM_KAFKA_COMPRESSION":  "lz4",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ADSB.BaseURL != "http://localhost:9999" || cfg.ADSB.Mode != "synthetic" {
+		t.Errorf("adsb = %q/%q", cfg.ADSB.BaseURL, cfg.ADSB.Mode)
+	}
+	if len(cfg.ADSB.Regions) != 2 || cfg.ADSB.Regions[1].Name != "tokyo" || cfg.ADSB.Regions[1].Lon != 139.6503 {
+		t.Errorf("regions = %+v", cfg.ADSB.Regions)
+	}
+	if cfg.Kafka.Compression != "lz4" {
+		t.Errorf("compression = %q", cfg.Kafka.Compression)
+	}
+}
+
+func TestADSBRegionParseError(t *testing.T) {
+	_, err := Load(lookupFrom(map[string]string{
+		"SKYSTREAM_ADSB_REGIONS": "broken-region;paris:48.8566,2.3522,150",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "ADSB_REGIONS") {
+		t.Fatalf("error = %v, want ADSB_REGIONS parse error", err)
+	}
+}
+
+func TestValidateADSBAndProducer(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{"bad base url", func(c *Config) { c.ADSB.BaseURL = "ftp://example.com" }, "adsb.base_url"},
+		{"bad mode", func(c *Config) { c.ADSB.Mode = "offline" }, "adsb.mode"},
+		{"zero poll", func(c *Config) { c.ADSB.PollInterval = 0 }, "poll_interval"},
+		{"zero timeout", func(c *Config) { c.ADSB.HTTPTimeout = 0 }, "http_timeout"},
+		{"no regions", func(c *Config) { c.ADSB.Regions = nil }, "adsb.regions"},
+		{"bad region lat", func(c *Config) { c.ADSB.Regions[0].Lat = 91 }, "lat"},
+		{"bad region radius", func(c *Config) { c.ADSB.Regions[0].RadiusNM = 0 }, "radius_nm"},
+		{"bad compression", func(c *Config) { c.Kafka.Compression = "brotli" }, "kafka.compression"},
+		{"zero batch bytes", func(c *Config) { c.Kafka.ProducerBatchMaxBytes = 0 }, "producer_batch_max_bytes"},
+		{"negative linger", func(c *Config) { c.Kafka.ProducerLinger = -time.Second }, "producer_linger"},
+		{"zero buffered", func(c *Config) { c.Kafka.MaxBufferedRecords = 0 }, "max_buffered_records"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Default()
+			tt.mutate(&cfg)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want mention of %q", err, tt.want)
+			}
+		})
+	}
+}

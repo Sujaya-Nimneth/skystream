@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -23,6 +24,7 @@ var identifierRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 type Config struct {
 	Kafka      KafkaConfig
 	ClickHouse ClickHouseConfig
+	ADSB       ADSBConfig
 	HTTP       HTTPConfig
 	Log        LogConfig
 }
@@ -30,14 +32,35 @@ type Config struct {
 // KafkaConfig covers producer and consumer settings shared by the ingestor and
 // processor.
 type KafkaConfig struct {
-	Brokers          []string
-	ClientID         string
-	ConsumerGroup    string
-	RawTopic         string
-	SchemaDriftTopic string
-	DLQTopic         string
-	FetchMaxBytes    int32
-	SessionTimeout   time.Duration
+	Brokers               []string
+	ClientID              string
+	ConsumerGroup         string
+	RawTopic              string
+	SchemaDriftTopic      string
+	DLQTopic              string
+	FetchMaxBytes         int32
+	SessionTimeout        time.Duration
+	Compression           string
+	ProducerBatchMaxBytes int32
+	ProducerLinger        time.Duration
+	MaxBufferedRecords    int
+}
+
+// ADSBConfig controls the live and synthetic aircraft feeds.
+type ADSBConfig struct {
+	BaseURL      string
+	Mode         string
+	PollInterval time.Duration
+	HTTPTimeout  time.Duration
+	Regions      []Region
+}
+
+// Region is one regional query around an airspace hub.
+type Region struct {
+	Name     string
+	Lat      float64
+	Lon      float64
+	RadiusNM int
 }
 
 // ClickHouseConfig covers the native-protocol connection and micro-batching.
@@ -67,14 +90,18 @@ type LogConfig struct {
 func Default() Config {
 	return Config{
 		Kafka: KafkaConfig{
-			Brokers:          []string{"localhost:19092"},
-			ClientID:         "skystream",
-			ConsumerGroup:    "skystream-processor",
-			RawTopic:         "telemetry.raw",
-			SchemaDriftTopic: "telemetry.schema_drift",
-			DLQTopic:         "telemetry.dlq",
-			FetchMaxBytes:    16 << 20,
-			SessionTimeout:   30 * time.Second,
+			Brokers:               []string{"localhost:19092"},
+			ClientID:              "skystream",
+			ConsumerGroup:         "skystream-processor",
+			RawTopic:              "telemetry.raw",
+			SchemaDriftTopic:      "telemetry.schema_drift",
+			DLQTopic:              "telemetry.dlq",
+			FetchMaxBytes:         16 << 20,
+			SessionTimeout:        30 * time.Second,
+			Compression:           "zstd",
+			ProducerBatchMaxBytes: 1 << 20,
+			ProducerLinger:        5 * time.Millisecond,
+			MaxBufferedRecords:    10_000,
 		},
 		ClickHouse: ClickHouseConfig{
 			Addrs:         []string{"localhost:9000"},
@@ -85,6 +112,17 @@ func Default() Config {
 			FlushInterval: 500 * time.Millisecond,
 			DialTimeout:   5 * time.Second,
 			SchemaPath:    "deploy/clickhouse/init.sql",
+		},
+		ADSB: ADSBConfig{
+			BaseURL:      "https://api.adsb.lol",
+			Mode:         "auto",
+			PollInterval: 10 * time.Second,
+			HTTPTimeout:  15 * time.Second,
+			Regions: []Region{
+				{Name: "london", Lat: 51.5074, Lon: -0.1278, RadiusNM: 250},
+				{Name: "new-york", Lat: 40.7128, Lon: -74.0060, RadiusNM: 250},
+				{Name: "frankfurt", Lat: 50.1109, Lon: 8.6821, RadiusNM: 250},
+			},
 		},
 		HTTP: HTTPConfig{Addr: ":8080"},
 		Log:  LogConfig{Level: slog.LevelInfo, Format: "json"},
@@ -111,6 +149,16 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	l.str("KAFKA_DLQ_TOPIC", &cfg.Kafka.DLQTopic)
 	l.int32("KAFKA_FETCH_MAX_BYTES", &cfg.Kafka.FetchMaxBytes)
 	l.dur("KAFKA_SESSION_TIMEOUT", &cfg.Kafka.SessionTimeout)
+	l.str("KAFKA_COMPRESSION", &cfg.Kafka.Compression)
+	l.int32("KAFKA_PRODUCER_BATCH_MAX_BYTES", &cfg.Kafka.ProducerBatchMaxBytes)
+	l.dur("KAFKA_PRODUCER_LINGER", &cfg.Kafka.ProducerLinger)
+	l.int("KAFKA_MAX_BUFFERED_RECORDS", &cfg.Kafka.MaxBufferedRecords)
+
+	l.str("ADSB_BASE_URL", &cfg.ADSB.BaseURL)
+	l.str("ADSB_MODE", &cfg.ADSB.Mode)
+	l.dur("ADSB_POLL_INTERVAL", &cfg.ADSB.PollInterval)
+	l.dur("ADSB_HTTP_TIMEOUT", &cfg.ADSB.HTTPTimeout)
+	l.regions("ADSB_REGIONS", &cfg.ADSB.Regions)
 
 	l.list("CLICKHOUSE_ADDRS", &cfg.ClickHouse.Addrs)
 	l.str("CLICKHOUSE_DATABASE", &cfg.ClickHouse.Database)
@@ -174,6 +222,43 @@ func (c Config) Validate() error {
 	}
 	if c.Kafka.SessionTimeout <= 0 {
 		errs = append(errs, errors.New("kafka.session_timeout: must be positive"))
+	}
+	switch c.Kafka.Compression {
+	case "none", "gzip", "snappy", "lz4", "zstd":
+	default:
+		errs = append(errs, fmt.Errorf("kafka.compression: %q is not one of none, gzip, snappy, lz4, zstd", c.Kafka.Compression))
+	}
+	if c.Kafka.ProducerBatchMaxBytes <= 0 {
+		errs = append(errs, errors.New("kafka.producer_batch_max_bytes: must be positive"))
+	}
+	if c.Kafka.ProducerLinger < 0 {
+		errs = append(errs, errors.New("kafka.producer_linger: must not be negative"))
+	}
+	if c.Kafka.MaxBufferedRecords <= 0 {
+		errs = append(errs, errors.New("kafka.max_buffered_records: must be positive"))
+	}
+
+	if err := validateBaseURL(c.ADSB.BaseURL); err != nil {
+		errs = append(errs, fmt.Errorf("adsb.base_url: %w", err))
+	}
+	switch c.ADSB.Mode {
+	case "auto", "live", "synthetic":
+	default:
+		errs = append(errs, fmt.Errorf("adsb.mode: %q is not one of auto, live, synthetic", c.ADSB.Mode))
+	}
+	if c.ADSB.PollInterval <= 0 {
+		errs = append(errs, errors.New("adsb.poll_interval: must be positive"))
+	}
+	if c.ADSB.HTTPTimeout <= 0 {
+		errs = append(errs, errors.New("adsb.http_timeout: must be positive"))
+	}
+	if len(c.ADSB.Regions) == 0 {
+		errs = append(errs, errors.New("adsb.regions: at least one region is required"))
+	}
+	for i, r := range c.ADSB.Regions {
+		if err := validateRegion(r); err != nil {
+			errs = append(errs, fmt.Errorf("adsb.regions[%d]: %w", i, err))
+		}
 	}
 
 	if len(c.ClickHouse.Addrs) == 0 {
@@ -285,6 +370,44 @@ func (l *loader) dur(key string, dst *time.Duration) {
 	}
 }
 
+func (l *loader) regions(key string, dst *[]Region) {
+	v, ok := l.raw(key)
+	if !ok {
+		return
+	}
+	out := make([]Region, 0, 4)
+	for _, spec := range strings.Split(v, ";") {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			continue
+		}
+		name, coords, ok := strings.Cut(spec, ":")
+		if !ok {
+			l.errs = append(l.errs, fmt.Errorf("%s%s: %q must be name:lat,lon,radius", EnvPrefix, key, spec))
+			continue
+		}
+		parts := strings.Split(coords, ",")
+		if len(parts) != 3 {
+			l.errs = append(l.errs, fmt.Errorf("%s%s: %q must be name:lat,lon,radius", EnvPrefix, key, spec))
+			continue
+		}
+		lat, errLat := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		lon, errLon := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		radius, errRadius := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if errLat != nil || errLon != nil || errRadius != nil {
+			l.errs = append(l.errs, fmt.Errorf("%s%s: %q has a non-numeric coordinate or radius", EnvPrefix, key, spec))
+			continue
+		}
+		out = append(out, Region{
+			Name:     strings.TrimSpace(name),
+			Lat:      lat,
+			Lon:      lon,
+			RadiusNM: radius,
+		})
+	}
+	*dst = out
+}
+
 func (l *loader) level(key string, dst *slog.Level) {
 	if v, ok := l.raw(key); ok {
 		lv, err := parseLevel(v)
@@ -323,6 +446,37 @@ func validateHostPort(addr string) error {
 		return errors.New("host is empty")
 	}
 	return validatePort(port)
+}
+
+func validateBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("must use http or https")
+	}
+	if u.Host == "" {
+		return errors.New("host is required")
+	}
+	return nil
+}
+
+func validateRegion(r Region) error {
+	var errs []error
+	if strings.TrimSpace(r.Name) == "" {
+		errs = append(errs, errors.New("name must not be empty"))
+	}
+	if r.Lat < -90 || r.Lat > 90 {
+		errs = append(errs, fmt.Errorf("lat %v is outside [-90, 90]", r.Lat))
+	}
+	if r.Lon < -180 || r.Lon > 180 {
+		errs = append(errs, fmt.Errorf("lon %v is outside [-180, 180]", r.Lon))
+	}
+	if r.RadiusNM < 1 || r.RadiusNM > 1000 {
+		errs = append(errs, fmt.Errorf("radius_nm %d is outside [1, 1000]", r.RadiusNM))
+	}
+	return errors.Join(errs...)
 }
 
 func validateListenAddr(addr string) error {

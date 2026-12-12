@@ -20,11 +20,15 @@ const (
 
 // Options is the subset of configuration needed to build clients.
 type Options struct {
-	Brokers        []string
-	ClientID       string
-	ConsumerGroup  string
-	FetchMaxBytes  int32
-	SessionTimeout time.Duration
+	Brokers               []string
+	ClientID              string
+	ConsumerGroup         string
+	FetchMaxBytes         int32
+	SessionTimeout        time.Duration
+	Compression           string
+	ProducerBatchMaxBytes int32
+	ProducerLinger        time.Duration
+	MaxBufferedRecords    int
 }
 
 func (o Options) validate(requireGroup bool) error {
@@ -48,18 +52,67 @@ func (o Options) validate(requireGroup bool) error {
 
 // ProducerOptions builds options for an idempotent, all-ISR producer. The
 // ingestor uses these to publish envelopes to telemetry.raw.
+//
+// Franz-go enables idempotent writes by default; combined with AllISRAcks this
+// gives exactly-once-per-partition sequencing at the broker without retry
+// duplicates. Keyed records use the sticky key partitioner, so every update for
+// one aircraft hashes to the same partition.
 func ProducerOptions(o Options) ([]kgo.Opt, error) {
 	if err := o.validate(false); err != nil {
 		return nil, fmt.Errorf("producer options: %w", err)
+	}
+	codec, err := compressionCodec(o.Compression)
+	if err != nil {
+		return nil, err
+	}
+	batchMax := o.ProducerBatchMaxBytes
+	if batchMax == 0 {
+		batchMax = 1 << 20
+	}
+	linger := o.ProducerLinger
+	if linger == 0 {
+		linger = 5 * time.Millisecond
+	}
+	buffered := o.MaxBufferedRecords
+	if buffered == 0 {
+		buffered = 10_000
+	}
+	if batchMax < 0 {
+		return nil, errors.New("producer options: batch_max_bytes must not be negative")
+	}
+	if linger < 0 {
+		return nil, errors.New("producer options: linger must not be negative")
+	}
+	if buffered < 0 {
+		return nil, errors.New("producer options: max_buffered_records must not be negative")
 	}
 	return []kgo.Opt{
 		kgo.SeedBrokers(o.Brokers...),
 		kgo.ClientID(o.ClientID),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.ProducerLinger(5 * time.Millisecond),
-		kgo.MaxBufferedRecords(10_000),
-		kgo.ProducerBatchMaxBytes(1 << 20),
+		kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)),
+		kgo.ProducerBatchCompression(codec),
+		kgo.ProducerLinger(linger),
+		kgo.MaxBufferedRecords(buffered),
+		kgo.ProducerBatchMaxBytes(batchMax),
 	}, nil
+}
+
+func compressionCodec(name string) (kgo.CompressionCodec, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "zstd":
+		return kgo.ZstdCompression(), nil
+	case "none":
+		return kgo.NoCompression(), nil
+	case "gzip":
+		return kgo.GzipCompression(), nil
+	case "snappy":
+		return kgo.SnappyCompression(), nil
+	case "lz4":
+		return kgo.Lz4Compression(), nil
+	default:
+		return kgo.CompressionCodec{}, fmt.Errorf("producer options: unknown compression %q", name)
+	}
 }
 
 // ConsumerOptions builds options for a cooperative-sticky consumer with

@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Shared helpers for benchmark and chaos scripts.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASE_COMPOSE="$ROOT/docker-compose.yml"
+BENCH_OVERRIDE="$ROOT/scripts/bench.override.yml"
+GROUP="${SKYSTREAM_BENCH_GROUP:-skystream-bench}"
+BROKERS="${SKYSTREAM_BROKERS:-redpanda:9092}"
+TOPIC="telemetry.raw"
+METRICS_URL="${SKYSTREAM_PROCESSOR_METRICS:-http://127.0.0.1:8081/metrics}"
+
+compose() { docker compose -f "$BASE_COMPOSE" "$@"; }
+compose_bench() { docker compose -f "$BASE_COMPOSE" -f "$BENCH_OVERRIDE" "$@"; }
+
+ch() { compose exec -T clickhouse clickhouse-client --query "$1"; }
+ch_multi() { compose exec -T clickhouse clickhouse-client --multiquery --query "$1"; }
+
+scalar() { ch "$1" | tr -d '[:space:]'; }
+
+wait_clickhouse() {
+  local timeout="${1:-120}" start=$SECONDS
+  until compose exec -T clickhouse clickhouse-client --query "SELECT 1" >/dev/null 2>&1; do
+    if (( SECONDS - start > timeout )); then
+      echo "clickhouse not ready" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+wait_ready() {
+  local timeout="${1:-90}" start=$SECONDS
+  until curl -fsS "http://127.0.0.1:8081/readyz" >/dev/null 2>&1; do
+    if (( SECONDS - start > timeout )); then
+      echo "processor not ready" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+wait_lag() {
+  local timeout="${1:-300}" start=$SECONDS lag=""
+  while (( SECONDS - start < timeout )); do
+    lag=$(compose exec -T redpanda rpk group describe "$GROUP" --brokers "$BROKERS" 2>/dev/null |
+      awk '/TOTAL-LAG/{print $2; exit}' || true)
+    if [ "$lag" = "0" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "consumer lag did not drain (last=${lag:-unknown})" >&2
+  return 1
+}
+
+stop_extras() {
+  compose stop ingestor dashboard >/dev/null 2>&1 || true
+}
+
+reset_pipeline() {
+  compose stop processor >/dev/null 2>&1 || true
+  compose exec -T redpanda rpk group delete "$GROUP" --brokers "$BROKERS" >/dev/null 2>&1 || true
+  compose exec -T redpanda rpk topic delete "$TOPIC" --brokers "$BROKERS" >/dev/null 2>&1 || true
+  compose exec -T redpanda rpk topic create "$TOPIC" --brokers "$BROKERS" -p 6 -r 1 \
+    -c retention.ms=86400000 -c cleanup.policy=delete >/dev/null
+  ch_multi "TRUNCATE TABLE skystream.telemetry_events;
+    TRUNCATE TABLE skystream.latency_rollups_1m;
+    TRUNCATE TABLE skystream.schema_drift_events;
+    TRUNCATE TABLE skystream.dlq_events;"
+  compose_bench up -d --no-build processor >/dev/null
+  wait_ready 120
+}
+
+restore_stack() {
+  compose up -d --no-build --force-recreate processor >/dev/null 2>&1 || true
+  compose up -d --no-build ingestor dashboard >/dev/null 2>&1 || true
+}
+
+run_loadgen() {
+  local log="$1"
+  shift
+  compose --profile bench run --rm --no-deps loadgen "$@" >"$log" 2>&1
+}
+
+parse_loadgen() {
+  python3 - "$1" <<'PY'
+import datetime
+import json
+import sys
+
+start = stop = None
+counts = {}
+for raw in open(sys.argv[1], errors="replace"):
+    raw = raw.strip()
+    idx = raw.find("{")
+    if idx < 0:
+        continue
+    try:
+        doc = json.loads(raw[idx:])
+    except Exception:
+        continue
+    if doc.get("msg") == "loadgen started":
+        start = doc.get("time")
+    elif doc.get("msg") == "loadgen stopped":
+        stop = doc.get("time")
+        counts = doc
+
+if not start or not stop:
+    raise SystemExit("loadgen log missing start/stop lines")
+
+
+def parse(value):
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+duration = (parse(stop) - parse(start)).total_seconds()
+print(counts.get("valid", 0), counts.get("drift", 0), counts.get("corrupt", 0), f"{duration:.3f}")
+PY
+}
+
+start_sampler() {
+  local out="$1"
+  (
+    while :; do
+      ts=$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time() * 1e9))')
+      body=$(curl -fsS "$METRICS_URL" 2>/dev/null || true)
+      rss=$(printf '%s\n' "$body" | awk '/^process_resident_memory_bytes /{print $2; exit}')
+      cpu=$(printf '%s\n' "$body" | awk '/^process_cpu_seconds_total /{print $2; exit}')
+      if [ -n "${rss:-}" ] && [ -n "${cpu:-}" ]; then
+        printf '%s %s %s\n' "$ts" "$rss" "$cpu" >>"$out"
+      fi
+      sleep 1
+    done
+  ) &
+}
+
+summarize_metrics() {
+  python3 - "$1" <<'PY'
+import sys
+
+rows = []
+for line in open(sys.argv[1]):
+    parts = line.split()
+    if len(parts) != 3:
+        continue
+    try:
+        rows.append((int(parts[0]), float(parts[1]), float(parts[2])))
+    except ValueError:
+        continue
+if not rows:
+    print("0 0")
+    raise SystemExit
+
+peak_rss_mb = max(row[1] for row in rows) / 1024 / 1024
+cpu_percent = 0.0
+if len(rows) > 1:
+    elapsed = (rows[-1][0] - rows[0][0]) / 1e9
+    if elapsed > 0:
+        cpu_percent = max(0.0, (rows[-1][2] - rows[0][2]) / elapsed * 100)
+print(f"{peak_rss_mb:.1f} {cpu_percent:.1f}")
+PY
+}
+
+latency_stats() {
+  ch "SELECT quantileExact(0.5)(e2e_latency_ms),
+             quantileExact(0.95)(e2e_latency_ms),
+             quantileExact(0.99)(e2e_latency_ms),
+             max(e2e_latency_ms)
+      FROM skystream.telemetry_events" | tr '\t' ' '
+}
+
+storage_stats() {
+  ch "OPTIMIZE TABLE skystream.telemetry_events FINAL" >/dev/null
+  local compressed raw
+  compressed=$(scalar "SELECT sum(bytes_on_disk) FROM system.parts
+    WHERE database = 'skystream' AND table = 'telemetry_events' AND active")
+  raw=$(scalar "SELECT sum(length(raw_json)) FROM skystream.telemetry_events")
+  echo "$compressed $raw"
+}
+
+hardware_line() {
+  local cpu cores os docker
+  cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null ||
+    awk -F: '/model name/{gsub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null ||
+    echo unknown)
+  cores=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo unknown)
+  os=$(uname -srm)
+  docker=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)
+  printf '%s, %s cores, %s, Docker %s' "$cpu" "$cores" "$os" "$docker"
+}

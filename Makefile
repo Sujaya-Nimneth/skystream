@@ -2,7 +2,7 @@ SHELL := /bin/bash
 GO ?= go
 PKGS := ./...
 
-.PHONY: help up down logs ps test lint bench fmt tidy ci
+.PHONY: help up down logs ps test lint bench chaos fmt tidy ci
 
 help:
 	@echo "up      start Redpanda and ClickHouse"
@@ -10,7 +10,8 @@ help:
 	@echo "logs    follow stack logs"
 	@echo "test    run unit tests with the race detector"
 	@echo "lint    gofmt check and go vet"
-	@echo "bench   run benchmarks"
+	@echo "bench   run the load benchmark suite"
+	@echo "chaos   run the failure-injection suite"
 	@echo "ci      lint + test"
 
 up:
@@ -34,7 +35,10 @@ lint:
 	$(GO) vet $(PKGS)
 
 bench:
-	$(GO) test -run '^$$' -bench . -benchmem $(PKGS)
+	./scripts/bench.sh
+
+chaos:
+	./scripts/chaos_test.sh
 
 fmt:
 	gofmt -w .

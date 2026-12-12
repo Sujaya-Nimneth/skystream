@@ -1,0 +1,5 @@
+services:
+  processor:
+    command: ["--strict=false", "--group=skystream-bench"]
+    ports:
+      - "8081:8080"

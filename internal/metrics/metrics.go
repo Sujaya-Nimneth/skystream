@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -141,6 +142,8 @@ func New() *Metrics {
 		flushTracker: NewLatencyTracker(DefaultTrackerSize),
 	}
 	m.registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.eventsIngested,
 		m.eventsPersisted,
 		m.dlqTotal,

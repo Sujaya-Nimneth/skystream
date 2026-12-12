@@ -404,3 +404,20 @@ func (f *fakePublisher) Publish(_ context.Context, key string, value []byte) err
 	f.values = append(f.values, append([]byte(nil), value...))
 	return nil
 }
+
+func TestFetchMillisecondTimestamp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"ac":[{"hex":"a1b2c3","seen_pos":0.5,"now":1797098271501}],"now":1797098271501}`)
+	}))
+	defer srv.Close()
+
+	c := testClient(t, srv.URL, nil)
+	envs, _, err := c.FetchRegion(context.Background(), c.Regions()[0])
+	if err != nil {
+		t.Fatalf("FetchRegion: %v", err)
+	}
+	want := time.Unix(0, 1797098271501*int64(time.Millisecond))
+	if envs[0].EventTimeNS != want.UnixNano() {
+		t.Errorf("event time = %v, want %v", time.Unix(0, envs[0].EventTimeNS), want)
+	}
+}

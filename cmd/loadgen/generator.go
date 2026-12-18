@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"skystream/internal/adsb"
+	"skystream/internal/model"
 )
 
 // eventKind classifies generated traffic so tests and stats can separate
@@ -76,7 +77,7 @@ func (g *generator) Next(at time.Time) (adsb.TelemetryEnvelope, eventKind) {
 	}
 
 	return adsb.TelemetryEnvelope{
-		EventID:      adsb.EventID(icao24, 0, at),
+		EventID:      model.DeterministicEventID("", icao24, at, raw),
 		ICAO24:       icao24,
 		Source:       "loadgen",
 		IngestedAtNS: at.UnixNano(),

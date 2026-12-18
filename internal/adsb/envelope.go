@@ -32,6 +32,8 @@ type TelemetryEnvelope struct {
 // EventID derives a deterministic identifier from the aircraft, position age,
 // and observation timestamp. A redelivery of the same feed snapshot yields the
 // same ID.
+//
+// Deprecated: use model.DeterministicEventID for new messages.
 func EventID(icao24 string, seenPos float64, at time.Time) string {
 	h := sha256.New()
 	h.Write([]byte(strings.ToLower(strings.TrimSpace(icao24))))
@@ -45,7 +47,7 @@ func EventID(icao24 string, seenPos float64, at time.Time) string {
 // Validate checks the fields needed for partitioning and downstream storage.
 func (e TelemetryEnvelope) Validate() error {
 	var errs []error
-	if len(e.EventID) != 32 {
+	if _, err := hex.DecodeString(e.EventID); len(e.EventID) != 32 || err != nil {
 		errs = append(errs, fmt.Errorf("event_id: %q must be 32 hex characters", e.EventID))
 	}
 	if !model.IsICAO24(e.ICAO24) {

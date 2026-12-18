@@ -9,6 +9,8 @@ import (
 	"math"
 	"math/rand"
 	"time"
+
+	"skystream/internal/model"
 )
 
 // SyntheticConfig controls the offline generator. Zero values select defaults.
@@ -144,7 +146,7 @@ func (s *Synthetic) Step(at time.Time) []TelemetryEnvelope {
 			continue
 		}
 		envs = append(envs, TelemetryEnvelope{
-			EventID:      EventID(a.icao24, 0, at),
+			EventID:      model.DeterministicEventID("", a.icao24, at, raw),
 			ICAO24:       a.icao24,
 			Source:       "synthetic",
 			IngestedAtNS: at.UnixNano(),

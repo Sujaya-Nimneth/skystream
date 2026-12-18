@@ -29,6 +29,11 @@ func NewNormalizer(c *Contract, strict bool) *Normalizer {
 
 // Normalize parses one aircraft object and stamps it with the ingest time.
 func (n *Normalizer) Normalize(raw []byte, ingestedAt time.Time) (model.TelemetryEvent, error) {
+	return n.NormalizeWithOrigin(raw, ingestedAt, "")
+}
+
+// NormalizeWithOrigin distinguishes timestamp-free messages by their Kafka coordinates.
+func (n *Normalizer) NormalizeWithOrigin(raw []byte, ingestedAt time.Time, origin string) (model.TelemetryEvent, error) {
 	var ac rawAircraft
 	if err := json.Unmarshal(raw, &ac); err != nil {
 		return model.TelemetryEvent{}, classifyJSONError(err)
@@ -69,17 +74,15 @@ func (n *Normalizer) Normalize(raw []byte, ingestedAt time.Time) (model.Telemetr
 		return model.TelemetryEvent{}, err
 	}
 
-	seenPos := 0.0
-	if ac.SeenPos != nil {
-		seenPos = *ac.SeenPos
-	}
 	eventTime := ingestedAt
-	if ac.Now != nil && *ac.Now > 0 {
-		eventTime = time.Unix(0, int64(*ac.Now*float64(time.Second)))
+	if ac.Now != nil {
+		if observed := adsb.ParseObservedTime(*ac.Now); !observed.IsZero() {
+			eventTime = observed
+			origin = ""
+		}
 	}
-
 	event := model.TelemetryEvent{
-		EventID:         adsb.EventID(hex, seenPos, eventTime),
+		EventID:         model.DeterministicEventID(origin, hex, eventTime, raw),
 		ICAO24:          hex,
 		Callsign:        cleanCallsign(ac.Flight),
 		Lat:             ac.Lat,

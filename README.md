@@ -123,8 +123,7 @@ crossing. See the [chaos report](docs/chaos.md) for the individual counts.
 ## Reproduce
 
 ```bash
-make ci          # gofmt, vet, race tests and reconciliation checks
-node scripts/dashboard_test.js  # stream freshness and expanded rows
+make ci          # gofmt, vet, mod tidy, build, race, script and dashboard tests
 make integration # isolated routing, restart, replay and dashboard checks
 make bench       # sustained 5k and 20k eps tiers
 make chaos       # outage and drift-storm scenarios
@@ -173,8 +172,8 @@ cmd/loadgen        deterministic load and chaos generator
 internal/adsb      live client, synthetic feed, envelope
 internal/schema    contract, detector, dedup, normalizer
 internal/processor pipeline and offset safety
-internal/clickhouse micro-batch writers and DDL helpers
-internal/metrics   Prometheus counters and rolling latency trackers
+internal/clickhouse micro-batch writers and native client
+internal/metrics   Prometheus counters and latency histograms
 deploy/clickhouse  schema and materialized views
 configs            embedded versioned ADS-B contract
 scripts            benchmark and chaos suites

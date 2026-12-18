@@ -72,7 +72,6 @@ type ClickHouseConfig struct {
 	BatchSize     int
 	FlushInterval time.Duration
 	DialTimeout   time.Duration
-	SchemaPath    string
 }
 
 // HTTPConfig covers the metrics and dashboard listener.
@@ -111,7 +110,6 @@ func Default() Config {
 			BatchSize:     2000,
 			FlushInterval: 500 * time.Millisecond,
 			DialTimeout:   5 * time.Second,
-			SchemaPath:    "deploy/clickhouse/init.sql",
 		},
 		ADSB: ADSBConfig{
 			BaseURL:      "https://api.adsb.lol",
@@ -167,7 +165,6 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	l.int("CLICKHOUSE_BATCH_SIZE", &cfg.ClickHouse.BatchSize)
 	l.dur("CLICKHOUSE_FLUSH_INTERVAL", &cfg.ClickHouse.FlushInterval)
 	l.dur("CLICKHOUSE_DIAL_TIMEOUT", &cfg.ClickHouse.DialTimeout)
-	l.str("CLICKHOUSE_SCHEMA_PATH", &cfg.ClickHouse.SchemaPath)
 
 	l.str("HTTP_ADDR", &cfg.HTTP.Addr)
 	l.level("LOG_LEVEL", &cfg.Log.Level)
@@ -283,9 +280,6 @@ func (c Config) Validate() error {
 	}
 	if c.ClickHouse.DialTimeout <= 0 {
 		errs = append(errs, errors.New("clickhouse.dial_timeout: must be positive"))
-	}
-	if strings.TrimSpace(c.ClickHouse.SchemaPath) == "" {
-		errs = append(errs, errors.New("clickhouse.schema_path: must not be empty"))
 	}
 
 	if err := validateListenAddr(c.HTTP.Addr); err != nil {

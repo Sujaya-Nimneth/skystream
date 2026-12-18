@@ -343,7 +343,7 @@ func TestRunPollsUntilCancel(t *testing.T) {
 func TestPublishEnvelopesKeysAndStamps(t *testing.T) {
 	envs := []TelemetryEnvelope{
 		{
-			EventID:      EventID("a1b2c3", 0.5, time.Unix(1700000000, 0)),
+			EventID:      model.DeterministicEventID("", "a1b2c3", time.Unix(1700000000, 0), []byte(`{"hex":"a1b2c3","alt_baro":35000}`)),
 			ICAO24:       "a1b2c3",
 			Source:       "test",
 			IngestedAtNS: 1700000000000000001,
@@ -351,7 +351,7 @@ func TestPublishEnvelopesKeysAndStamps(t *testing.T) {
 			RawPayload:   []byte(`{"hex":"a1b2c3","alt_baro":35000}`),
 		},
 		{
-			EventID:      EventID("d4e5f6", 0, time.Unix(1700000000, 0)),
+			EventID:      model.DeterministicEventID("", "d4e5f6", time.Unix(1700000000, 0), []byte(`{"hex":"d4e5f6","alt_baro":"ground"}`)),
 			ICAO24:       "d4e5f6",
 			Source:       "test",
 			IngestedAtNS: 1700000000000000001,

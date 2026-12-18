@@ -32,6 +32,15 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: go mod tidy diff
+        run: go mod tidy -diff
+
+      - name: shell syntax
+        run: bash -n scripts/*.sh
+
+      - name: go build
+        run: go build ./...
+
       - name: go test
         run: go test -race ./...
 

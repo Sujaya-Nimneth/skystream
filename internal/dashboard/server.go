@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,19 +24,14 @@ type Server struct {
 	source DataSource
 	hub    *Hub
 	static http.Handler
-	logger *slog.Logger
 }
 
 // NewServer builds the HTTP layer.
-func NewServer(source DataSource, hub *Hub, logger *slog.Logger) *Server {
-	if logger == nil {
-		logger = slog.Default()
-	}
+func NewServer(source DataSource, hub *Hub) *Server {
 	return &Server{
 		source: source,
 		hub:    hub,
 		static: staticHandler(),
-		logger: logger,
 	}
 }
 

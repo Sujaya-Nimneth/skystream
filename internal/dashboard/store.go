@@ -96,11 +96,6 @@ func NewStore(conn Querier) *Store {
 	return &Store{conn: conn, now: time.Now}
 }
 
-// NewStoreWithClock injects a clock for tests.
-func NewStoreWithClock(conn Querier, now func() time.Time) *Store {
-	return &Store{conn: conn, now: now}
-}
-
 // Summary computes the KPI snapshot. TotalLag is filled by LiveSource.
 func (s *Store) Summary(ctx context.Context) (Summary, error) {
 	now := s.now()

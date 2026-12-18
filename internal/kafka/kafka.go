@@ -11,12 +11,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// Topic names used across the pipeline.
-const (
-	TopicRaw         = "telemetry.raw"
-	TopicSchemaDrift = "telemetry.schema_drift"
-	TopicDLQ         = "telemetry.dlq"
-)
+// TopicRaw is the default raw telemetry topic name.
+const TopicRaw = "telemetry.raw"
 
 // Options is the subset of configuration needed to build clients.
 type Options struct {

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"math"
 	"sync"
 	"testing"
@@ -238,7 +236,6 @@ func newHarness(t *testing.T, window time.Duration) (*Processor, *harness) {
 		Publisher: h.publisher,
 		Committer: h.committer,
 		Metrics:   metrics.New(),
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:       clock.Now,
 	})
 	if err != nil {
@@ -249,7 +246,7 @@ func newHarness(t *testing.T, window time.Duration) (*Processor, *harness) {
 
 func envelope(t *testing.T, raw string, ingestedAt time.Time) []byte {
 	t.Helper()
-	eventID := adsb.EventID("a1b2c3", 0, ingestedAt)
+	eventID := model.DeterministicEventID("legacy", "a1b2c3", ingestedAt, []byte(raw))
 	blob, err := json.Marshal(adsb.TelemetryEnvelope{
 		EventID:      eventID,
 		ICAO24:       "a1b2c3",
@@ -287,7 +284,7 @@ func TestProcessBatchCommitsAfterFlush(t *testing.T) {
 	if len(rows) != 1 || flushes != 1 {
 		t.Fatalf("rows/flushes = %d/%d", len(rows), flushes)
 	}
-	if rows[0].ICAO24 != "a1b2c3" || rows[0].EventID != adsb.EventID("a1b2c3", 0, at) {
+	if rows[0].ICAO24 != "a1b2c3" || rows[0].EventID != model.DeterministicEventID("legacy", "a1b2c3", at, []byte(validRaw)) {
 		t.Errorf("event = %+v", rows[0])
 	}
 	if rows[0].IngestedAtNS != at.UnixNano() {
@@ -514,7 +511,7 @@ func TestRejectsAbsurdEnvelopeTimestamps(t *testing.T) {
 	p, h := newHarness(t, time.Minute)
 	at := h.clock.Now()
 	blob, err := json.Marshal(adsb.TelemetryEnvelope{
-		EventID:      adsb.EventID("a1b2c3", 0, at),
+		EventID:      model.DeterministicEventID("legacy", "a1b2c3", at, []byte(validRaw)),
 		ICAO24:       "a1b2c3",
 		Source:       "test",
 		IngestedAtNS: math.MaxInt64,

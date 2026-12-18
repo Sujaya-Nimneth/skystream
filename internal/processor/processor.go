@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -84,7 +82,6 @@ type Config struct {
 	Publisher Publisher
 	Committer Committer
 	Metrics   *metrics.Metrics
-	Logger    *slog.Logger
 	Now       func() time.Time
 }
 
@@ -118,9 +115,6 @@ func New(cfg Config) (*Processor, error) {
 	}
 	if cfg.Metrics == nil {
 		cfg.Metrics = metrics.New()
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

@@ -175,7 +175,7 @@ print(f"{peak_rss_mb:.1f} {cpu_percent:.1f}")
 PY
 }
 
-# Use the full-run histogram, not the rolling tracker. A processor restart
+# Use the full-run Prometheus histogram. A processor restart
 # resets counters, so reject incomplete measurements.
 ack_stats() {
   curl -fsS --max-time 5 "$METRICS_URL" | awk -v expected="$1" '

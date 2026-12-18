@@ -1,12 +1,10 @@
-// Package clickhouse builds native-protocol connections and applies the
-// versioned schema used by the processor.
+// Package clickhouse builds native-protocol connections for the processor and
+// dashboard.
 package clickhouse
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -68,56 +66,4 @@ func Open(o Options) (clickhouse.Conn, error) {
 		return nil, fmt.Errorf("clickhouse open: %w", err)
 	}
 	return conn, nil
-}
-
-// Execer is the minimal connection surface needed to apply schema statements.
-type Execer interface {
-	Exec(ctx context.Context, query string, args ...any) error
-}
-
-// LoadDDL reads a schema file from disk.
-func LoadDDL(path string) (string, error) {
-	blob, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read schema %s: %w", path, err)
-	}
-	return string(blob), nil
-}
-
-// ApplySchema executes each statement in ddl in order. The splitter assumes
-// semicolons only terminate statements, which holds for the shipped schema.
-func ApplySchema(ctx context.Context, db Execer, ddl string) error {
-	stmts, err := SplitStatements(ddl)
-	if err != nil {
-		return err
-	}
-	for i, stmt := range stmts {
-		if err := db.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("apply schema statement %d: %w", i+1, err)
-		}
-	}
-	return nil
-}
-
-// SplitStatements removes full-line comments and splits ddl on semicolons.
-func SplitStatements(ddl string) ([]string, error) {
-	var b strings.Builder
-	for _, line := range strings.Split(ddl, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "--") {
-			continue
-		}
-		b.WriteString(line)
-		b.WriteByte('\n')
-	}
-
-	var stmts []string
-	for _, raw := range strings.Split(b.String(), ";") {
-		if stmt := strings.TrimSpace(raw); stmt != "" {
-			stmts = append(stmts, stmt)
-		}
-	}
-	if len(stmts) == 0 {
-		return nil, errors.New("schema: no statements found")
-	}
-	return stmts, nil
 }

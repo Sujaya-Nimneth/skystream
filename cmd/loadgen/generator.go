@@ -24,7 +24,6 @@ const (
 // generator produces deterministic raw ADS-B objects for a fixed seed.
 type generator struct {
 	rng         *rand.Rand
-	seq         uint64
 	driftRate   float64
 	corruptRate float64
 }
@@ -40,7 +39,6 @@ func newGenerator(seed int64, driftRate, corruptRate float64) *generator {
 // Next returns one enveloped event. Content is a pure function of the seed,
 // call order, and timestamp.
 func (g *generator) Next(at time.Time) (adsb.TelemetryEnvelope, eventKind) {
-	g.seq++
 	icao24 := fmt.Sprintf("%06x", g.rng.Intn(0x1000000))
 	obj := map[string]any{
 		"hex":      icao24,

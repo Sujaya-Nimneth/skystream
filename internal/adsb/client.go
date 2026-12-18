@@ -314,13 +314,11 @@ func (c *Client) backoff(attempt int) time.Duration {
 type feed struct {
 	AC  []json.RawMessage `json:"ac"`
 	Now float64           `json:"now"`
-	Msg string            `json:"msg"`
 }
 
 type aircraftMeta struct {
-	Hex     string   `json:"hex"`
-	SeenPos *float64 `json:"seen_pos"`
-	Now     *float64 `json:"now"`
+	Hex string   `json:"hex"`
+	Now *float64 `json:"now"`
 }
 
 // parseFeed converts the ac array into envelopes. Entries with unusable

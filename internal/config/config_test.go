@@ -48,7 +48,6 @@ func TestLoadOverrides(t *testing.T) {
 		"SKYSTREAM_LOG_LEVEL":                 "debug",
 		"SKYSTREAM_LOG_FORMAT":                "text",
 		"SKYSTREAM_KAFKA_FETCH_MAX_BYTES":     "1048576",
-		"SKYSTREAM_CLICKHOUSE_SCHEMA_PATH":    "/tmp/schema.sql",
 		"SKYSTREAM_KAFKA_SESSION_TIMEOUT":     "45s",
 		"SKYSTREAM_CLICKHOUSE_DIAL_TIMEOUT":   "2s",
 	}))

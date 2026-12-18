@@ -93,8 +93,8 @@ func run() error {
 	}
 
 	batchConn := clickhouse.WrapConn(conn)
-	onFlush := func(rows int, d time.Duration, err error) {
-		m.ObserveFlush(rows, d, err)
+	onFlush := func(rows int, _ time.Duration, err error) {
+		m.ObserveFlush(rows, err)
 		if err != nil {
 			logger.Error("clickhouse flush failed", "rows", rows, "error", err)
 		}
@@ -220,7 +220,6 @@ func run() error {
 		Publisher: producer,
 		Committer: adapter,
 		Metrics:   m,
-		Logger:    logger,
 	})
 	if err != nil {
 		return err

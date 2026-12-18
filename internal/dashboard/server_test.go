@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,8 +110,7 @@ func sampleSource() *fakeSource {
 
 func newTestServer(t *testing.T, source DataSource) *httptest.Server {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return httptest.NewServer(NewServer(source, NewHub(), logger).Handler())
+	return httptest.NewServer(NewServer(source, NewHub()).Handler())
 }
 
 func getJSON[T any](t *testing.T, url string) T {
@@ -272,7 +270,7 @@ func TestStaticIndex(t *testing.T) {
 
 func TestSSEStream(t *testing.T) {
 	hub := NewHub()
-	srv := httptest.NewServer(NewServer(sampleSource(), hub, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	srv := httptest.NewServer(NewServer(sampleSource(), hub).Handler())
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())

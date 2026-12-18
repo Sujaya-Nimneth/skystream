@@ -113,7 +113,6 @@ type rawAircraft struct {
 	Track    *float64        `json:"track"`
 	BaroRate *float64        `json:"baro_rate"`
 	Squawk   *string         `json:"squawk"`
-	SeenPos  *float64        `json:"seen_pos"`
 	Now      *float64        `json:"now"`
 }
 

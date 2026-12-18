@@ -1,6 +1,5 @@
 -- skystream schema, version 1.
--- Executed by the ClickHouse container on first boot and by the processor via
--- ApplySchema. Statements are idempotent.
+-- Executed by the ClickHouse container on first boot. Statements are idempotent.
 
 CREATE DATABASE IF NOT EXISTS skystream;
 

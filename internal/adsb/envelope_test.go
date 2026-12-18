@@ -4,31 +4,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-)
 
-func TestEventIDDeterministic(t *testing.T) {
-	at := time.Unix(1700000000, 123456789)
-	base := EventID("a1b2c3", 1.25, at)
-	if got := EventID("A1B2C3", 1.25, at); got != base {
-		t.Errorf("icao24 case changed the id: %s vs %s", got, base)
-	}
-	if len(base) != 32 {
-		t.Errorf("id length = %d", len(base))
-	}
-	for name, got := range map[string]string{
-		"different aircraft": EventID("d4e5f6", 1.25, at),
-		"different seen_pos": EventID("a1b2c3", 1.5, at),
-		"different time":     EventID("a1b2c3", 1.25, at.Add(time.Millisecond)),
-	} {
-		if got == base {
-			t.Errorf("%s produced the same id", name)
-		}
-	}
-}
+	"skystream/internal/model"
+)
 
 func TestEnvelopeValidate(t *testing.T) {
 	valid := TelemetryEnvelope{
-		EventID:      EventID("a1b2c3", 0, time.Unix(1700000000, 0)),
+		EventID:      model.DeterministicEventID("", "a1b2c3", time.Unix(1700000000, 0), []byte(`{"hex":"a1b2c3"}`)),
 		ICAO24:       "a1b2c3",
 		Source:       "test",
 		IngestedAtNS: 1700000000000000000,

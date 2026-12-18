@@ -67,51 +67,6 @@ func (e *TelemetryEvent) MarkPersisted(at time.Time) {
 	}
 }
 
-// Envelope is the wire format written to telemetry.raw. The ingest timestamp
-// and source travel outside the payload so the processor can measure latency
-// without parsing the event twice.
-type Envelope struct {
-	Source       string          `json:"source"`
-	IngestedAtNS int64           `json:"ingested_at_ns"`
-	Payload      json.RawMessage `json:"payload"`
-}
-
-// NewEnvelope marshals payload and stamps it with the ingest time.
-func NewEnvelope(source string, ingestedAt time.Time, payload any) (Envelope, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("marshal payload: %w", err)
-	}
-	return Envelope{
-		Source:       source,
-		IngestedAtNS: ingestedAt.UnixNano(),
-		Payload:      raw,
-	}, nil
-}
-
-// Decode unmarshals the envelope payload into dst.
-func (e Envelope) Decode(dst any) error {
-	if err := json.Unmarshal(e.Payload, dst); err != nil {
-		return fmt.Errorf("decode payload: %w", err)
-	}
-	return nil
-}
-
-// Validate checks that the envelope is well-formed.
-func (e Envelope) Validate() error {
-	var errs []error
-	if strings.TrimSpace(e.Source) == "" {
-		errs = append(errs, errors.New("source: must not be empty"))
-	}
-	if e.IngestedAtNS <= 0 {
-		errs = append(errs, errors.New("ingested_at_ns: must be positive"))
-	}
-	if len(e.Payload) == 0 || !json.Valid(e.Payload) {
-		errs = append(errs, errors.New("payload: must be valid JSON"))
-	}
-	return errors.Join(errs...)
-}
-
 // DeterministicEventID derives a stable 128-bit identifier from the source,
 // aircraft, event time, and raw message. Redeliveries of the same message
 // produce the same ID, which makes ReplacingMergeTree deduplication effective.
@@ -158,16 +113,6 @@ const (
 	DriftNullSpike       DriftKind = "null_spike"
 )
 
-// Valid reports whether k is a known drift kind.
-func (k DriftKind) Valid() bool {
-	switch k {
-	case DriftNewField, DriftTypeMismatch, DriftMissingRequired, DriftNullSpike:
-		return true
-	default:
-		return false
-	}
-}
-
 // SchemaDriftEvent records one detected deviation from the expected message
 // schema.
 type SchemaDriftEvent struct {
@@ -178,21 +123,6 @@ type SchemaDriftEvent struct {
 	ObservedType    string    `json:"observed_type"`
 	SampleValue     string    `json:"sample_value"`
 	OccurrenceCount uint64    `json:"occurrence_count"`
-}
-
-// Validate checks that the drift event can be persisted.
-func (e SchemaDriftEvent) Validate() error {
-	var errs []error
-	if e.DriftTime.IsZero() {
-		errs = append(errs, errors.New("drift_time: must be set"))
-	}
-	if strings.TrimSpace(e.FieldPath) == "" {
-		errs = append(errs, errors.New("field_path: must not be empty"))
-	}
-	if !e.Kind.Valid() {
-		errs = append(errs, fmt.Errorf("drift_kind: %q is not a known kind", e.Kind))
-	}
-	return errors.Join(errs...)
 }
 
 // MaxDLQPayloadBytes bounds the raw payload retained for a failed message.

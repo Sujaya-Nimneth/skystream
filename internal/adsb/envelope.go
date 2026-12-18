@@ -4,14 +4,11 @@ package adsb
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
-	"time"
 
 	"skystream/internal/model"
 )
@@ -27,21 +24,6 @@ type TelemetryEnvelope struct {
 	IngestedAtNS int64  `json:"ingested_at_ns"`
 	EventTimeNS  int64  `json:"event_time_ns"`
 	RawPayload   []byte `json:"raw_payload"`
-}
-
-// EventID derives a deterministic identifier from the aircraft, position age,
-// and observation timestamp. A redelivery of the same feed snapshot yields the
-// same ID.
-//
-// Deprecated: use model.DeterministicEventID for new messages.
-func EventID(icao24 string, seenPos float64, at time.Time) string {
-	h := sha256.New()
-	h.Write([]byte(strings.ToLower(strings.TrimSpace(icao24))))
-	h.Write([]byte{'|'})
-	h.Write([]byte(strconv.FormatFloat(seenPos, 'f', 3, 64)))
-	h.Write([]byte{'|'})
-	h.Write([]byte(strconv.FormatInt(at.UnixNano(), 10)))
-	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // Validate checks the fields needed for partitioning and downstream storage.

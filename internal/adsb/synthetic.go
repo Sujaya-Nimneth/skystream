@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"math/rand"
 	"time"
@@ -21,7 +20,6 @@ type SyntheticConfig struct {
 	Regions              []Region
 	GroundTransitionProb float64
 	Now                  func() time.Time
-	Logger               *slog.Logger
 }
 
 // Synthetic produces deterministic, physically plausible aircraft states for
@@ -73,9 +71,6 @@ func NewSynthetic(cfg SyntheticConfig) (*Synthetic, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
 	}
 
 	s := &Synthetic{rng: rand.New(rand.NewSource(cfg.Seed)), cfg: cfg}

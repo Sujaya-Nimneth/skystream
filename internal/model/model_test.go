@@ -106,57 +106,6 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestEnvelopeRoundTrip(t *testing.T) {
-	event := sampleEvent()
-	env, err := NewEnvelope("readsb:30005", time.Unix(0, event.IngestedAtNS), event)
-	if err != nil {
-		t.Fatalf("NewEnvelope: %v", err)
-	}
-	if err := env.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
-	}
-
-	blob, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var decoded Envelope
-	if err := json.Unmarshal(blob, &decoded); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if decoded.Source != "readsb:30005" || decoded.IngestedAtNS != event.IngestedAtNS {
-		t.Errorf("envelope metadata = %q/%d", decoded.Source, decoded.IngestedAtNS)
-	}
-
-	var out TelemetryEvent
-	if err := decoded.Decode(&out); err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	if out.EventID != event.EventID || *out.Squawk != *event.Squawk {
-		t.Errorf("payload round trip changed fields: %+v", out)
-	}
-}
-
-func TestEnvelopeValidate(t *testing.T) {
-	tests := []struct {
-		name string
-		env  Envelope
-		want string
-	}{
-		{"no source", Envelope{IngestedAtNS: 1, Payload: json.RawMessage(`{}`)}, "source"},
-		{"no ingest", Envelope{Source: "s", Payload: json.RawMessage(`{}`)}, "ingested_at_ns"},
-		{"bad payload", Envelope{Source: "s", IngestedAtNS: 1, Payload: json.RawMessage(`{`)}, "payload"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.env.Validate()
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("error = %v, want mention of %q", err, tt.want)
-			}
-		})
-	}
-}
-
 func TestDeterministicEventID(t *testing.T) {
 	at := time.Unix(1700000000, 123)
 	raw := []byte(`{"hex":"a1b2c3"}`)
@@ -179,36 +128,6 @@ func TestDeterministicEventID(t *testing.T) {
 		if got == first {
 			t.Errorf("%s produced the same ID", name)
 		}
-	}
-}
-
-func TestDriftKindValid(t *testing.T) {
-	for _, k := range []DriftKind{DriftNewField, DriftTypeMismatch, DriftMissingRequired, DriftNullSpike} {
-		if !k.Valid() {
-			t.Errorf("%q should be valid", k)
-		}
-	}
-	if DriftKind("unknown").Valid() {
-		t.Error("unknown kind should be invalid")
-	}
-}
-
-func TestSchemaDriftEventValidate(t *testing.T) {
-	ok := SchemaDriftEvent{
-		DriftTime:       time.Now(),
-		FieldPath:       "messages[0].alt_baro",
-		Kind:            DriftTypeMismatch,
-		ExpectedType:    "number",
-		ObservedType:    "string",
-		SampleValue:     `"35000"`,
-		OccurrenceCount: 3,
-	}
-	if err := ok.Validate(); err != nil {
-		t.Fatalf("valid event rejected: %v", err)
-	}
-	ok.Kind = DriftKind("bogus")
-	if err := ok.Validate(); err == nil {
-		t.Fatal("expected invalid kind to be rejected")
 	}
 }
 

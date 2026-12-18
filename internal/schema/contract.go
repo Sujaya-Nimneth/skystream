@@ -164,16 +164,6 @@ func (f Field) expected() string {
 	return strings.Join(f.Types, "|")
 }
 
-// valueAllowed reports whether an enum constraint accepts value. Fields
-// without an enum for the observed type accept any value of that type.
-func (f Field) valueAllowed(observed, value string) bool {
-	values, ok := f.Enum[observed]
-	if !ok {
-		return true
-	}
-	return contains(values, value)
-}
-
 func contains(list []string, want string) bool {
 	for _, v := range list {
 		if v == want {

@@ -22,7 +22,7 @@ func TestDefaultContract(t *testing.T) {
 		t.Errorf("hex contract = %+v", hex)
 	}
 	alt := c.Fields["alt_baro"]
-	if !alt.allows(TypeNumber) || !alt.allows(TypeString) || alt.valueAllowed(TypeString, "airborne") {
+	if !alt.allows(TypeNumber) || !alt.allows(TypeString) || !contains(alt.Enum[TypeString], "ground") || contains(alt.Enum[TypeString], "airborne") {
 		t.Errorf("alt_baro union = %+v", alt)
 	}
 	lat, ok := c.Bounds["lat"]

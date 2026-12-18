@@ -104,7 +104,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
-		Handler:           dashboard.NewServer(source, hub, logger).Handler(),
+		Handler:           dashboard.NewServer(source, hub).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serverErr := make(chan error, 1)

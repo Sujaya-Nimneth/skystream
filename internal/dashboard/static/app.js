@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { summary: null, flights: null, latency: [] };
+const state = { latency: [] };
 const COLORS = {
   p50: "#63b3ed",
   p95: "#f6ad55",
@@ -44,7 +44,6 @@ function setConn(kind, label) {
 
 function updateSummary(s) {
   if (!s) return;
-  state.summary = s;
   text("kpi-throughput", fmt(s.throughput_eps, 1));
   text("kpi-events", `${fmt(s.events_persisted_5m)} events in 5m`);
   text("kpi-p50", fmt(s.latency_p50_ms, 1));
@@ -60,7 +59,6 @@ function updateSummary(s) {
 
 function updateFlights(f) {
   if (!f) return;
-  state.flights = f;
   text("kpi-aircraft", fmt(f.active_aircraft));
   text("kpi-traffic", `airborne ${fmt(f.airborne)} · ground ${fmt(f.on_ground)} · unknown ${fmt(f.unknown)}`);
 }

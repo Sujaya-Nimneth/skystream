@@ -143,7 +143,6 @@ func buildSource(ctx context.Context, cfg config.Config, logger *slog.Logger, ai
 			Seed:     seed,
 			Aircraft: aircraft,
 			Regions:  regions,
-			Logger:   logger,
 		})
 	}
 

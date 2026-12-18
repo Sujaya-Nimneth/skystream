@@ -1,7 +1,7 @@
 # skystream chaos verification
 
-- Date: 2026-12-12T18:55:57Z
-- Host: Apple M2, 8 cores, Darwin 27.2.0 arm64, Docker 29.9.3
+- Date: 2026-12-18T09:16:11Z
+- Host: Apple M2, 8 cores, Darwin 27.3.0 arm64, Docker 29.10.2
 
 ## Scenario A: ClickHouse outage
 
@@ -9,9 +9,9 @@
 - Produced valid: 149234
 - Persisted unique: 149234
 - Produced corrupt: 766
-- DLQ rows: 766
+- DLQ unique in ClickHouse / Kafka: 766 / 766 (extra ClickHouse rows: 0)
 - Final consumer lag: 0
-- Processor restarts during recovery: 8
+- Processor restarts during recovery: 7
 - Zero-loss reconciliation: **PASS**
 
 ## Scenario B: poison pills and drift storm
@@ -20,7 +20,7 @@
 - Processor ready before shutdown: ready
 - Processor restarts: 0
 - Persisted unique: 1100 (expected 1,100)
-- DLQ rows: 20 (malformed: 20, expected 20)
+- DLQ rows: 20 (unique malformed: 20, Kafka: 20, expected 20)
 - Drift alert rows: 3 (expected 3 aggregated signatures)
 
 ```
@@ -30,4 +30,3 @@ seen	type_mismatch	50
 ```
 
 - No alert flooding and no processor crash: **PASS**
-

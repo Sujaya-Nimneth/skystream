@@ -63,7 +63,7 @@ Add `-v` to remove the ClickHouse and Redpanda volumes.
 
 ## Dashboard
 
-- KPI strip: throughput, p50/p95/p99 end-to-end latency, consumer lag, DLQ rate,
+- KPI strip: throughput, p50/p95/p99 pre-send latency, consumer lag, DLQ rate,
   active aircraft.
 - Rolling 15-minute latency and throughput chart, updated over SSE every second.
 - Schema-drift feed with kind badges, field path, expected/observed type, count,
@@ -76,12 +76,14 @@ REST endpoints: `/api/summary`, `/api/latency?window=15m`, `/api/drift?limit=50`
 ## Delivery model
 
 - Kafka auto-commit is disabled. Offsets are committed only after all three
-  ClickHouse writers acknowledge the batch.
+  ClickHouse writers and the Kafka producer acknowledge the batch. This
+  includes DLQ messages and any drift summaries emitted during that batch.
 - Event IDs are deterministic, and telemetry uses
   `ReplacingMergeTree(ingested_at_ns)` ordered by
   `(icao24, event_time, event_id)`, so replays collapse on merge.
 - A failed ClickHouse flush restores rows to the writer buffer and returns an
-  error without committing. Bounded retries use exponential backoff with jitter.
+  error without committing. Each writer retries transient failures up to three
+  times with exponential backoff and jitter within a 30-second send deadline.
 - Drift is diagnostic, not fatal. Only malformed or irrecoverable records go to
   the DLQ. Drift alerts are deduplicated over a 30-second window.
 - See [ADR 0002](docs/adr/0002-at-least-once-manual-commit-and-replacing-mergetree.md)
@@ -89,58 +91,71 @@ REST endpoints: `/api/summary`, `/api/latency?window=15m`, `/api/drift?limit=50`
 
 ## Measured performance
 
-Measured on a local Apple M2 (8 cores), Darwin 27.2.0 arm64, Docker 29.9.3.
-Each tier ran for 30 seconds with 1% schema drift and 0.5% malformed payloads,
-four loadgen workers, seed 42. The ingestor and dashboard were stopped so counts
-reflect only the generator. Processor ran with lenient normalization and a
-dedicated consumer group.
+On an Apple M2, each tier ran for 30 seconds with four workers, seed 42,
+1% drift and 0.5% malformed traffic. Both tiers reconciled every valid record
+and every unique DLQ entry in Kafka and ClickHouse.
 
-| Tier (eps) | Produced eps | Persisted eps | p50 | p95 | p99 | max | Peak RSS | CPU | CH on-disk | Raw JSON | Ratio | Reconciliation |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 5,000 | 5,197 | 5,171 | 7.3 ms | 8.5 ms | 91.3 ms | 184.5 ms | 43.6 MB | 12.7% | 18.9 MB | 20.9 MB | 1.11x | PASS |
-| 20,000 | 19,993 | 19,893 | 8.5 ms | 18.7 ms | 202.4 ms | 510.2 ms | 47.3 MB | 27.4% | 75.0 MB | 83.4 MB | 1.11x | PASS |
+The following measurements compare 5 ms producer linger and serial flushes
+with 1 ms linger and concurrent flushes, in that order.
 
-Exact reconciliation:
+| Target events/s | Pre-send p50 (ms) | p95 (ms) | p99 (ms) | Mean through acknowledgement (ms) | Acknowledged within 10 ms |
+|---:|---:|---:|---:|---:|---:|
+| 5,000 | 7.1 → 2.8 | 8.4 → 5.5 | 91.6 → 84.6 | 12.17 → 8.12 | 88.7% → 95.5% |
+| 20,000 | 8.4 → 4.0 | 27.3 → 9.9 | 176.5 → 134.4 | 16.78 → 10.92 | 3.4% → 93.3% |
 
-- 5,000 eps: 149,245 valid produced, 149,245 persisted; 755 corrupt produced,
-  755 DLQ.
-- 20,000 eps: 596,820 valid produced, 596,820 persisted; 2,980 corrupt produced,
-  2,980 DLQ.
-
-CPU is process CPU time over the run as a percentage of one core. The storage
-ratio compares raw JSON payload bytes to total on-disk bytes for
-`telemetry_events` after `OPTIMIZE ... FINAL`; the on-disk figure includes all
-columns and index files, so small string payloads compress modestly. The raw
-report is in [docs/benchmarks.md](docs/benchmarks.md).
+The [benchmark report](docs/benchmarks.md) includes throughput, CPU, memory,
+startup spikes and previous runs. The processor advertises readiness after
+Kafka partition assignment. Set `SKYSTREAM_KAFKA_PRODUCER_LINGER=5ms` to
+restore the longer batching delay for a producer.
 
 ## Chaos verification
 
 | Scenario | Evidence | Result |
 |---|---|---|
-| ClickHouse outage | 15s outage at 5,000 eps; 149,234 valid produced and persisted; 766 corrupt produced and dead-lettered; final lag 0; 8 processor restart cycles | PASS |
-| Poison + drift storm | 1,100 valid records persisted; 20/20 malformed records in DLQ; 100 drift events collapsed to 3 aggregated alerts; 0 processor restarts | PASS |
+| ClickHouse outage | All 149,234 valid records persisted after a 15-second outage. Both DLQs held 766 unique records. Final lag was zero after seven processor restarts. | PASS |
+| Poison and drift storm | All 1,100 valid records persisted. Both DLQs held 20 malformed records. Three drift summaries were emitted with no restarts. | PASS |
 
-During the outage the processor exhausts its retry budget and exits; the Compose
-restart policy brings it back, and uncommitted offsets replay from Kafka. The
-final counts prove no valid record was lost. The drift storm injected
-`new_field`, `type_mismatch`, and `null_spike` signatures; the 30-second dedup
-window produced one row per signature instead of one per event. The raw report
-is in [docs/chaos.md](docs/chaos.md).
+During the outage the processor exhausted its retry budget and exited. Compose
+restarted it and uncommitted offsets replayed from Kafka. The drift storm
+produced 50 new-field observations, 50 type mismatches and one null-threshold
+crossing. See the [chaos report](docs/chaos.md) for the individual counts.
 
 ## Reproduce
 
 ```bash
-make test     # gofmt, vet, race tests
-make bench    # sustained 5k and 20k eps tiers
-make chaos    # outage and drift-storm scenarios
+make ci          # gofmt, vet, race tests and reconciliation checks
+node scripts/dashboard_test.js  # stream freshness and expanded rows
+make integration # isolated routing, restart, replay and dashboard checks
+make bench       # sustained 5k and 20k eps tiers
+make chaos       # outage and drift-storm scenarios
 ```
 
-`bench` and `chaos` are destructive to the local dev state: they stop the
-ingestor and dashboard, delete and recreate `telemetry.raw`, truncate the
-ClickHouse tables, and restore the normal stack afterward. Both scripts use
-`scripts/bench.override.yml`, which runs the processor with lenient
-normalization and a benchmark consumer group on port 8081 for Prometheus
-scraping.
+The Docker test targets require Compose 2.24.4 or newer, Bash, Python 3.11+
+and curl. Each run creates a separate project with disposable volumes and
+random loopback ports. Cleanup removes only that project. A failed reconciliation
+returns a nonzero exit code. The outage test intentionally stops its own sink.
+
+## Upgrading
+
+- Deploy the processor before producers. Existing valid envelope IDs are preserved.
+  New producers hash aircraft, observation time and exact payload bytes. Region
+  names are excluded so identical overlapping observations collapse. Regenerating
+  old envelopes can create a second ID. Replay the original messages when possible.
+- Bare records use the Kafka timestamp for ingest time. If observation time is
+  absent, the topic, partition and offset distinguish otherwise identical records.
+  Missing ingest metadata routes a record to the DLQ.
+- If you previously overrode `SKYSTREAM_KAFKA_RAW_TOPIC`, reconcile committed
+  offsets on both topics against stored data before resuming. The processor
+  never resets previously committed offsets automatically. Provision the custom
+  topic first. The CLI `--topic` overrides the environment.
+- To use `SKYSTREAM_CLICKHOUSE_DATABASE`, create that database and apply
+  [the schema](deploy/clickhouse/init.sql) with its database name substituted
+  before starting the processor and dashboard. Both clients use their connection's
+  default database. Compose initializes `skystream` on a fresh volume.
+- Dashboard latency and legacy columns `persisted_at_ns` and `e2e_latency_ms`
+  reflect preparation before the insert is sent. The processor's Prometheus
+  histogram `skystream_e2e_latency_ms` measures through successful acknowledgement.
+  The UI shows unavailable lag as a dash and marks a stream stale after six seconds.
 
 ## Architecture decisions
 
@@ -172,9 +187,11 @@ scripts            benchmark and chaos suites
   optimizes for a reproducible demo and benchmark.
 - **At-least-once, not exactly-once.** Replays can duplicate inserts. Deterministic
   IDs and `ReplacingMergeTree` remove telemetry duplicates on merge; drift and
-  DLQ metadata may repeat after a replay.
+  DLQ metadata may repeat after a replay. Minute rollups count inserts and
+  can include replays even after the underlying telemetry rows merge.
 - **Drift alerts are summaries.** A signature is emitted when its window closes,
-  so a quiet stream can delay an alert until the next window or shutdown.
+  with idle windows checked every second. A crash can lose in-memory summaries
+  for previously committed input. Drift detection is diagnostic.
 - **Polling, not push.** The ingestor polls public feeds on an interval with ETag
   revalidation and backoff. It is not a push subscription.
 - **Local numbers are local.** The benchmark table describes one laptop, not a

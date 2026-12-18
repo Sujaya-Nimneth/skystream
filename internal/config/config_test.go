@@ -40,6 +40,7 @@ func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(lookupFrom(map[string]string{
 		"SKYSTREAM_KAFKA_BROKERS":             "broker-a:9092, broker-b:9092",
 		"SKYSTREAM_KAFKA_CONSUMER_GROUP":      "group-x",
+		"SKYSTREAM_KAFKA_PRODUCER_LINGER":     "5ms",
 		"SKYSTREAM_CLICKHOUSE_ADDRS":          "ch-a:9000",
 		"SKYSTREAM_CLICKHOUSE_BATCH_SIZE":     "500",
 		"SKYSTREAM_CLICKHOUSE_FLUSH_INTERVAL": "250ms",
@@ -56,6 +57,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if len(cfg.Kafka.Brokers) != 2 || cfg.Kafka.Brokers[1] != "broker-b:9092" {
 		t.Errorf("brokers = %v", cfg.Kafka.Brokers)
+	}
+	if cfg.Kafka.ProducerLinger != 5*time.Millisecond {
+		t.Errorf("producer linger = %v", cfg.Kafka.ProducerLinger)
 	}
 	if cfg.Kafka.FetchMaxBytes != 1<<20 {
 		t.Errorf("fetch max bytes = %d", cfg.Kafka.FetchMaxBytes)
@@ -153,7 +157,7 @@ func TestADSBDefaults(t *testing.T) {
 	if cfg.ADSB.Regions[0].Name != "london" || cfg.ADSB.Regions[0].RadiusNM != 250 {
 		t.Errorf("first region = %+v", cfg.ADSB.Regions[0])
 	}
-	if cfg.Kafka.Compression != "zstd" || cfg.Kafka.ProducerLinger != 5*time.Millisecond {
+	if cfg.Kafka.Compression != "zstd" || cfg.Kafka.ProducerLinger != time.Millisecond {
 		t.Errorf("producer defaults = %q/%v", cfg.Kafka.Compression, cfg.Kafka.ProducerLinger)
 	}
 }

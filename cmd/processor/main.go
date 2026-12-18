@@ -101,6 +101,7 @@ func run() error {
 	}
 
 	telemetryWriter, err := clickhouse.NewTelemetryWriter(batchConn, clickhouse.WriterConfig[model.TelemetryEvent]{
+		MaxRetries:    3,
 		MaxRows:       cfg.ClickHouse.BatchSize,
 		FlushInterval: cfg.ClickHouse.FlushInterval,
 		Prepare: func(event *model.TelemetryEvent) {
@@ -111,17 +112,13 @@ func run() error {
 			}
 		},
 		OnFlush: onFlush,
-		OnRows: func(rows []model.TelemetryEvent) {
-			for _, event := range rows {
-				m.ObserveE2E(event.E2ELatencyMS)
-			}
-			m.AddPersisted(len(rows))
-		},
+		OnRows:  func(rows []model.TelemetryEvent) { recordAcknowledgement(m, rows, time.Now()) },
 	})
 	if err != nil {
 		return err
 	}
 	driftWriter, err := clickhouse.NewSchemaDriftWriter(batchConn, clickhouse.WriterConfig[model.SchemaDriftEvent]{
+		MaxRetries:    3,
 		MaxRows:       cfg.ClickHouse.BatchSize,
 		FlushInterval: cfg.ClickHouse.FlushInterval,
 		OnFlush:       onFlush,
@@ -130,6 +127,7 @@ func run() error {
 		return err
 	}
 	dlqWriter, err := clickhouse.NewDLQWriter(batchConn, clickhouse.WriterConfig[model.DLQEvent]{
+		MaxRetries:    3,
 		MaxRows:       cfg.ClickHouse.BatchSize,
 		FlushInterval: cfg.ClickHouse.FlushInterval,
 		OnFlush:       onFlush,
@@ -159,19 +157,22 @@ func run() error {
 		return err
 	}
 
-	var revoke atomic.Value
-	revoke.Store(func(context.Context) error { return nil })
-	rebalance := func(ctx context.Context, _ *kgo.Client, _ map[string][]int32) {
-		if fn, ok := revoke.Load().(func(context.Context) error); ok {
-			if err := fn(ctx); err != nil {
-				logger.Error("rebalance flush failed", "error", err)
-			}
+	var proc *processor.Processor
+	// The HTTP listener can start before the consumer has joined the group.
+	// Track cooperative assignment deltas before advertising readiness.
+	var assigned atomic.Bool
+	owned := make(map[int32]bool)
+	forget := func(parts map[string][]int32) {
+		for _, partition := range parts[cfg.Kafka.RawTopic] {
+			delete(owned, partition)
 		}
+		assigned.Store(len(owned) > 0)
+		proc.Forget(parts[cfg.Kafka.RawTopic])
 	}
-
 	consumerOpts, err := kafka.ConsumerOptions(kafka.Options{
 		Brokers:        cfg.Kafka.Brokers,
 		ClientID:       cfg.Kafka.ClientID + "-processor",
+		RawTopic:       cfg.Kafka.RawTopic,
 		ConsumerGroup:  cfg.Kafka.ConsumerGroup,
 		FetchMaxBytes:  cfg.Kafka.FetchMaxBytes,
 		SessionTimeout: cfg.Kafka.SessionTimeout,
@@ -181,8 +182,22 @@ func run() error {
 	}
 	consumerOpts = append(consumerOpts,
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.OnPartitionsRevoked(rebalance),
-		kgo.OnPartitionsLost(rebalance),
+		kgo.BlockRebalanceOnPoll(),
+		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
+			for _, partition := range parts[cfg.Kafka.RawTopic] {
+				owned[partition] = true
+			}
+			assigned.Store(len(owned) > 0)
+		}),
+		kgo.OnPartitionsRevoked(func(ctx context.Context, _ *kgo.Client, parts map[string][]int32) {
+			if err := proc.OnRevoked(ctx); err != nil {
+				logger.Error("revoke drain failed", "error", err)
+			}
+			forget(parts)
+		}),
+		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
+			forget(parts)
+		}),
 	)
 	client, err := kgo.NewClient(consumerOpts...)
 	if err != nil {
@@ -190,7 +205,7 @@ func run() error {
 	}
 	adapter := &consumerAdapter{client: client, topic: cfg.Kafka.RawTopic}
 
-	proc, err := processor.New(processor.Config{
+	proc, err = processor.New(processor.Config{
 		ConsumerGroup: cfg.Kafka.ConsumerGroup,
 		DriftTopic:    cfg.Kafka.SchemaDriftTopic,
 		DLQTopic:      cfg.Kafka.DLQTopic,
@@ -210,7 +225,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	revoke.Store(proc.OnRevoked)
 
 	var ready atomic.Bool
 	mux := http.NewServeMux()
@@ -220,7 +234,7 @@ func run() error {
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !ready.Load() {
+		if !ready.Load() || !assigned.Load() {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}
@@ -255,8 +269,11 @@ func run() error {
 	var runFailure error
 	select {
 	case <-ctx.Done():
+		runFailure = <-runErr
 	case runFailure = <-runErr:
 	case serveErr := <-serverErr:
+		stop()
+		<-runErr
 		runFailure = fmt.Errorf("http server: %w", serveErr)
 	}
 
@@ -268,6 +285,7 @@ func run() error {
 	if err := proc.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("processor shutdown: %w", err))
 	}
+	client.CloseAllowingRebalance()
 	if err := telemetryWriter.Close(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("telemetry writer: %w", err))
 	}
@@ -280,7 +298,6 @@ func run() error {
 	if err := producer.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("producer: %w", err))
 	}
-	client.Close()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("http shutdown: %w", err))
 	}
@@ -292,23 +309,37 @@ func run() error {
 	return errors.Join(errs...)
 }
 
+func recordAcknowledgement(m *metrics.Metrics, rows []model.TelemetryEvent, ack time.Time) {
+	for _, event := range rows {
+		if event.IngestedAtNS > 0 && ack.UnixNano() >= event.IngestedAtNS {
+			event.MarkPersisted(ack)
+			m.ObserveE2E(event.E2ELatencyMS)
+		}
+	}
+	m.AddPersisted(len(rows))
+}
+
 type consumerAdapter struct {
 	client *kgo.Client
 	topic  string
 }
 
 func (c *consumerAdapter) Poll(ctx context.Context) ([]processor.Record, error) {
-	fetches := c.client.PollFetches(ctx)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+	c.client.AllowRebalance()
+	// A poll deadline can expire after records are returned. Only fetch errors
+	// signal an idle poll. Discarding returned records could skip their offsets.
+	fetches := c.client.PollRecords(ctx, 5000)
 	if errs := fetches.Errors(); len(errs) > 0 {
 		return nil, errs[0].Err
 	}
 	raw := fetches.Records()
 	records := make([]processor.Record, 0, len(raw))
 	for _, rec := range raw {
+		if rec.Topic != c.topic {
+			return nil, fmt.Errorf("unexpected topic %q", rec.Topic)
+		}
 		records = append(records, processor.Record{
+			Timestamp: rec.Timestamp,
 			Topic:     rec.Topic,
 			Partition: rec.Partition,
 			Offset:    rec.Offset,

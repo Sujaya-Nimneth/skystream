@@ -149,6 +149,7 @@ func (f *fakePublisher) PublishTo(_ context.Context, topic, key string, value []
 	return nil
 }
 
+func (f *fakePublisher) Flush(context.Context) error { return nil }
 func (f *fakePublisher) snapshot() []message {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -265,6 +266,7 @@ func envelope(t *testing.T, raw string, ingestedAt time.Time) []byte {
 
 func record(partition int32, offset int64, value []byte) Record {
 	return Record{
+		Timestamp: time.Unix(1700000000, 0),
 		Topic:     "telemetry.raw",
 		Partition: partition,
 		Offset:    offset,
@@ -534,5 +536,145 @@ func TestRejectsAbsurdEnvelopeTimestamps(t *testing.T) {
 	}
 	if rows[0].EventTime.UnixNano() != at.UnixNano() {
 		t.Errorf("event_time = %v, want %v", rows[0].EventTime, at)
+	}
+}
+
+type failedDelivery struct{ fakePublisher }
+
+func (*failedDelivery) Flush(context.Context) error { return errors.New("late rejection") }
+
+func TestDeferredFailureBlocksAllCommitPaths(t *testing.T) {
+	p, h := newHarness(t, time.Second)
+	p.cfg.Publisher = &failedDelivery{}
+	ctx := context.Background()
+	if p.ProcessBatch(ctx, []Record{record(0, 0, []byte(badRaw))}) == nil || p.OnRevoked(ctx) == nil || p.Shutdown(ctx) == nil {
+		t.Fatal("ignored deferred failure")
+	}
+	if calls, _ := h.committer.snapshot(); calls != 0 {
+		t.Fatal("committed failed delivery")
+	}
+}
+
+func TestReplayIdentity(t *testing.T) {
+	p, h := newHarness(t, time.Second)
+	r := record(0, 1, []byte(validRaw))
+	r.Timestamp = h.clock.Now()
+	for _, offset := range []int64{1, 1, 2} {
+		r.Offset = offset
+		if err := p.ProcessBatch(context.Background(), []Record{r}); err != nil {
+			t.Fatal(err)
+		}
+		h.clock.Advance(time.Minute)
+	}
+	rows, _ := h.telemetry.snapshot()
+	if len(rows) != 3 || rows[0].EventID != rows[1].EventID || !rows[0].EventTime.Equal(rows[1].EventTime) || rows[1].EventID == rows[2].EventID {
+		t.Fatal(rows)
+	}
+}
+
+func TestLostPartitionCannotCommit(t *testing.T) {
+	p, h := newHarness(t, time.Second)
+	h.telemetry.setFlushErr(errors.New("down"))
+	ctx := context.Background()
+	if p.ProcessBatch(ctx, []Record{record(0, 0, []byte(validRaw)), record(1, 0, []byte(validRaw))}) == nil {
+		t.Fatal("expected failure")
+	}
+	p.Forget([]int32{0})
+	h.telemetry.setFlushErr(nil)
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, offs := h.committer.snapshot(); len(offs) != 1 || offs[1] != 1 {
+		t.Fatal(offs)
+	}
+}
+
+func TestIdleDriftRetry(t *testing.T) {
+	p, h := newHarness(t, time.Second)
+	ctx := context.Background()
+	if err := p.ProcessBatch(ctx, []Record{record(0, 1, []byte(driftRaw))}); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(time.Minute)
+	h.publisher.err = errors.New("unavailable")
+	if p.ProcessBatch(ctx, nil) == nil {
+		t.Fatal("expected publish failure")
+	}
+	h.publisher.err = nil
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.publisher.snapshot()) != 1 {
+		t.Fatal("lost summary")
+	}
+}
+
+func TestMissingRecordTimeIsQuarantined(t *testing.T) {
+	p, h := newHarness(t, time.Minute)
+	rec := record(0, 0, []byte(validRaw))
+	rec.Timestamp = time.Time{}
+	if err := p.ProcessBatch(context.Background(), []Record{rec}); err != nil {
+		t.Fatal(err)
+	}
+	if dlq := h.dlq.snapshot(); len(dlq) != 1 || dlq[0].ErrorCategory != "invalid_value" {
+		t.Fatal(dlq)
+	}
+}
+
+type gatedPublisher struct {
+	*fakePublisher
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p gatedPublisher) Flush(ctx context.Context) error {
+	close(p.started)
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type signalingTelemetry struct {
+	*fakeTelemetry
+	flushed chan struct{}
+}
+
+func (s signalingTelemetry) Flush(ctx context.Context) error {
+	err := s.fakeTelemetry.Flush(ctx)
+	close(s.flushed)
+	return err
+}
+
+func TestTelemetryFlushOverlapsDeliveryButCommitWaits(t *testing.T) {
+	p, h := newHarness(t, time.Second)
+	publisher := gatedPublisher{h.publisher, make(chan struct{}), make(chan struct{})}
+	telemetry := signalingTelemetry{h.telemetry, make(chan struct{})}
+	p.cfg.Publisher = publisher
+	p.cfg.Sinks.Telemetry = telemetry
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- p.ProcessBatch(ctx, []Record{record(0, 0, []byte(validRaw)), record(0, 1, []byte(badRaw))})
+	}()
+	for _, signal := range []chan struct{}{publisher.started, telemetry.flushed} {
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			t.Fatal("telemetry blocked on Kafka delivery")
+		}
+	}
+	if calls, _ := h.committer.snapshot(); calls != 0 {
+		t.Fatal("offset committed before Kafka acknowledged")
+	}
+	close(publisher.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if calls, offsets := h.committer.snapshot(); calls != 1 || offsets[0] != 2 {
+		t.Fatal(calls, offsets)
 	}
 }

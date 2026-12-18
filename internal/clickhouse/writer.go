@@ -18,15 +18,15 @@ import (
 // SQL statements used by the typed writers. Column order matches
 // deploy/clickhouse/init.sql.
 const (
-	InsertTelemetrySQL = `INSERT INTO skystream.telemetry_events
+	InsertTelemetrySQL = `INSERT INTO telemetry_events
 		(event_id, icao24, callsign, lat, lon, alt_baro_ft, on_ground, ground_speed_kt,
 		 track_deg, vertical_rate_fpm, squawk, raw_json, event_time, ingested_at_ns,
 		 persisted_at_ns, e2e_latency_ms)`
 
-	InsertSchemaDriftSQL = `INSERT INTO skystream.schema_drift_events
+	InsertSchemaDriftSQL = `INSERT INTO schema_drift_events
 		(drift_time, field_path, drift_kind, expected_type, observed_type, sample_value, occurrence_count)`
 
-	InsertDLQSQL = `INSERT INTO skystream.dlq_events
+	InsertDLQSQL = `INSERT INTO dlq_events
 		(failed_at, topic, kafka_partition, kafka_offset, consumer_group, error_category,
 		 error_message, raw_payload, payload_bytes, truncated)`
 )
@@ -195,7 +195,9 @@ func (w *Writer[T]) Flush(ctx context.Context) error {
 	}
 
 	start := time.Now()
-	err := w.sendWithRetry(ctx, rows)
+	sendCtx, cancel := context.WithTimeout(ctx, w.cfg.FlushTimeout)
+	defer cancel()
+	err := w.sendWithRetry(sendCtx, rows)
 	if w.cfg.OnFlush != nil {
 		w.cfg.OnFlush(len(rows), time.Since(start), err)
 	}

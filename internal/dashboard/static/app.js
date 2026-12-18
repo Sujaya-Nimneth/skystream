@@ -50,8 +50,8 @@ function updateSummary(s) {
   text("kpi-p50", fmt(s.latency_p50_ms, 1));
   text("kpi-p95", fmt(s.latency_p95_ms, 1));
   text("kpi-p99", fmt(s.latency_p99_ms, 1));
-  text("kpi-max", `max ${fmt(s.max_latency_ms, 1)} ms`);
-  text("kpi-lag", fmt(s.total_lag));
+  text("kpi-max", `pre-send max ${fmt(s.max_latency_ms, 1)} ms`);
+  text("kpi-lag", s.lag_available ? fmt(s.total_lag) : "—");
   text("kpi-dlq", fmt(s.dlq_error_rate_pct, 2));
   text("kpi-dlq-count", `${fmt(s.dlq_events_5m)} dead letters`);
   text("kpi-aircraft", fmt(s.active_aircraft));
@@ -62,7 +62,7 @@ function updateFlights(f) {
   if (!f) return;
   state.flights = f;
   text("kpi-aircraft", fmt(f.active_aircraft));
-  text("kpi-traffic", `airborne ${fmt(f.airborne)} · ground ${fmt(f.on_ground)}`);
+  text("kpi-traffic", `airborne ${fmt(f.airborne)} · ground ${fmt(f.on_ground)} · unknown ${fmt(f.unknown)}`);
 }
 
 function cell(value, className) {
@@ -101,10 +101,20 @@ function emptyRow(colspan, message) {
   return tr;
 }
 
+function appendReport(body, tr, expanded, event) {
+  const key = event.drift_time
+    ? [event.drift_time, event.field_path, event.drift_kind, event.expected_type, event.observed_type]
+    : [event.topic, event.partition, event.offset];
+  tr.dataset.key = JSON.stringify(key);
+  tr.querySelector("details").open = expanded.has(tr.dataset.key);
+  body.appendChild(tr);
+}
+
 function updateDrift(rows) {
   const body = $("drift-body");
   if (!body) return;
   text("drift-count", fmt(rows.length));
+  const expanded = new Set(Array.from(body.querySelectorAll("details[open]"), d => d.closest("tr").dataset.key));
   body.replaceChildren();
   if (!rows.length) {
     body.appendChild(emptyRow(6, "waiting for drift alerts"));
@@ -124,7 +134,7 @@ function updateDrift(rows) {
       cell(fmt(event.occurrence_count), "num"),
       detailsCell(event.sample_value)
     );
-    body.appendChild(tr);
+    appendReport(body, tr, expanded, event);
   }
 }
 
@@ -132,6 +142,7 @@ function updateDLQ(rows) {
   const body = $("dlq-body");
   if (!body) return;
   text("dlq-count", fmt(rows.length));
+  const expanded = new Set(Array.from(body.querySelectorAll("details[open]"), d => d.closest("tr").dataset.key));
   body.replaceChildren();
   if (!rows.length) {
     body.appendChild(emptyRow(5, "no dead letters"));
@@ -150,7 +161,7 @@ function updateDLQ(rows) {
       message,
       detailsCell(event.raw_payload)
     );
-    body.appendChild(tr);
+    appendReport(body, tr, expanded, event);
   }
 }
 
@@ -288,11 +299,20 @@ async function bootstrap() {
 
 function connect() {
   const source = new EventSource("/api/stream");
-  source.onopen = () => setConn("live", "live");
+  let lastFrame = 0;
+  source.onopen = () => {
+    lastFrame = Date.now();
+    setConn("down", "waiting");
+  };
+  setInterval(() => {
+    if (source.readyState === EventSource.OPEN && Date.now() - lastFrame > 6000) setConn("down", "stale");
+  }, 1000);
   source.onerror = () => setConn("down", "reconnecting");
   source.onmessage = (event) => {
     try {
       apply(JSON.parse(event.data));
+      lastFrame = Date.now();
+      setConn("live", "live");
     } catch (err) {
       console.warn("bad stream frame", err);
     }

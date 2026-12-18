@@ -31,21 +31,21 @@
     <article class="kpi">
       <div class="label">p50 latency</div>
       <div class="value"><span id="kpi-p50">0</span><span class="unit">ms</span></div>
-      <div class="sub">end to end</div>
+      <div class="sub">ingest to pre-send</div>
     </article>
     <article class="kpi">
       <div class="label">p95 latency</div>
       <div class="value"><span id="kpi-p95">0</span><span class="unit">ms</span></div>
-      <div class="sub">end to end</div>
+      <div class="sub">ingest to pre-send</div>
     </article>
     <article class="kpi">
       <div class="label">p99 latency</div>
       <div class="value"><span id="kpi-p99">0</span><span class="unit">ms</span></div>
-      <div class="sub" id="kpi-max">max 0 ms</div>
+      <div class="sub" id="kpi-max">pre-send max 0 ms</div>
     </article>
     <article class="kpi">
       <div class="label">Consumer lag</div>
-      <div class="value"><span id="kpi-lag">0</span><span class="unit">msgs</span></div>
+      <div class="value"><span id="kpi-lag">—</span><span class="unit">msgs</span></div>
       <div class="sub">processor group</div>
     </article>
     <article class="kpi">
@@ -63,7 +63,7 @@
   <section class="panel chart-panel">
     <div class="panel-head">
       <div>
-        <h2>Latency &amp; throughput</h2>
+        <h2>Pre-send latency &amp; throughput</h2>
         <span class="hint">rolling 15 minutes · 1s refresh</span>
       </div>
       <div class="legend" aria-hidden="true">

@@ -263,7 +263,7 @@ func TestStaticIndex(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	for _, want := range []string{"skystream", "Latency &amp; throughput", "/app.js"} {
+	for _, want := range []string{"skystream", "Pre-send latency &amp; throughput", "/app.js"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("index missing %q", want)
 		}

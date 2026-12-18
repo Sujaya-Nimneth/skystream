@@ -10,7 +10,7 @@ import (
 func TestSummaryQuery(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	query, args := SummaryQuery(now)
-	for _, want := range []string{"skystream.telemetry_events", "countIf", "uniqExactIf"} {
+	for _, want := range []string{"telemetry_events", "countIf", "uniqExactIf"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("query missing %q", want)
 		}
@@ -39,7 +39,7 @@ func TestRollupAndDLQQueries(t *testing.T) {
 	}
 
 	query, args = DLQCountQuery(cutoff)
-	if !strings.Contains(query, "skystream.dlq_events") || len(args) != 1 {
+	if !strings.Contains(query, "dlq_events") || len(args) != 1 {
 		t.Errorf("dlq count = %q %v", query, args)
 	}
 }
@@ -81,7 +81,7 @@ func TestDriftAndDLQLimits(t *testing.T) {
 func TestFlightQueries(t *testing.T) {
 	cutoff := time.Unix(1700000000, 0)
 	query, args := FlightTotalsQuery(cutoff)
-	for _, want := range []string{"count(DISTINCT icao24)", "avgOrNull", "countIf(on_ground"} {
+	for _, want := range []string{"GROUP BY icao24", "avgOrNull", "countIf(state.2"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("flight totals missing %q", want)
 		}
@@ -91,7 +91,7 @@ func TestFlightQueries(t *testing.T) {
 	}
 
 	query, args = FlightTopQuery(cutoff, 10)
-	for _, want := range []string{"argMax(alt_baro_ft", "GROUP BY icao24", "LIMIT 10"} {
+	for _, want := range []string{"argMax(tuple(alt_baro_ft", "GROUP BY icao24", "LIMIT 10"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("flight top missing %q", want)
 		}

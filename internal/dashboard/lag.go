@@ -31,7 +31,7 @@ func (k *KafkaLag) GroupLag(ctx context.Context) (LagSummary, error) {
 	summary := LagSummary{Group: k.group, UpdatedAt: k.now()}
 	group, ok := described[k.group]
 	if !ok {
-		return summary, nil
+		return summary, fmt.Errorf("group %q unavailable", k.group)
 	}
 	if group.DescribeErr != nil {
 		return summary, fmt.Errorf("kafka describe group: %w", group.DescribeErr)
@@ -45,8 +45,8 @@ func (k *KafkaLag) GroupLag(ctx context.Context) (LagSummary, error) {
 			continue
 		}
 		lag := partition.Lag
-		if lag < 0 {
-			lag = 0
+		if lag < 0 || partition.Err != nil {
+			return summary, fmt.Errorf("lag unavailable for partition %d", partition.Partition)
 		}
 		summary.TotalLag += lag
 		summary.Partitions = append(summary.Partitions, PartitionLag{
@@ -56,6 +56,9 @@ func (k *KafkaLag) GroupLag(ctx context.Context) (LagSummary, error) {
 			EndOffset:     partition.End.Offset,
 			Lag:           lag,
 		})
+	}
+	if len(summary.Partitions) == 0 {
+		return summary, fmt.Errorf("no assigned partitions for %s", k.topic)
 	}
 	return summary, nil
 }

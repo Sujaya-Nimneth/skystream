@@ -112,3 +112,19 @@ func TestGeneratorValidPayload(t *testing.T) {
 		t.Errorf("source = %q", env.Source)
 	}
 }
+
+func TestPacing(t *testing.T) {
+	for _, rate := range []int{1, 101, 5000, 20000} {
+		for _, workers := range []int{1, 4} {
+			for ms := 0; ms <= 2000; ms += 10 {
+				var total int64
+				for id := 0; id < workers; id++ {
+					total += workerBudget(time.Duration(ms)*time.Millisecond, rate, workers, id)
+				}
+				if total != int64(ms*rate/1000) {
+					t.Fatal(ms, rate, workers, total)
+				}
+			}
+		}
+	}
+}

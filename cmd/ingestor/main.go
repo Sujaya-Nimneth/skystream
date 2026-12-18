@@ -82,12 +82,30 @@ func run() error {
 	sourceErr := make(chan error, 1)
 	go func() { sourceErr <- source.Run(ctx, out) }()
 
-	var published int64
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var queued, acknowledged int64
+	var failure error
 loop:
 	for {
 		select {
 		case <-ctx.Done():
 			break loop
+		case <-ticker.C:
+			if queued == acknowledged {
+				continue
+			}
+			flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := producer.Flush(flushCtx)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					failure = err
+				}
+				break loop
+			}
+			acknowledged = queued
+			logger.Info("ingest progress", "queued", queued, "acknowledged", acknowledged)
 		case env := <-out:
 			if _, err := adsb.PublishEnvelopes(ctx, producer, []adsb.TelemetryEnvelope{env}); err != nil {
 				if ctx.Err() != nil {
@@ -96,13 +114,10 @@ loop:
 				logger.Error("publish failed", "icao24", env.ICAO24, "error", err)
 				continue
 			}
-			published++
-			if published%1000 == 0 {
-				logger.Info("ingest progress", "published", published)
-			}
+			queued++
 		case err := <-sourceErr:
 			if err != nil && !errors.Is(err, context.Canceled) {
-				logger.Error("feed stopped", "error", err)
+				failure = err
 			}
 			break loop
 		}
@@ -113,8 +128,8 @@ loop:
 	if err := producer.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("producer shutdown: %w", err)
 	}
-	logger.Info("ingestor stopped", "published", published)
-	return nil
+	logger.Info("ingestor stopped", "queued", queued, "acknowledged", queued)
+	return failure
 }
 
 func buildSource(ctx context.Context, cfg config.Config, logger *slog.Logger, aircraft int, seed int64) (adsb.Source, error) {

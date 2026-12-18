@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"skystream/internal/adsb"
+	"skystream/internal/model"
 )
 
 func testNormalizer(t *testing.T, strict bool) *Normalizer {
@@ -47,7 +47,7 @@ func TestNormalizeFullEvent(t *testing.T) {
 	if event.EventTime.UnixNano() != wantTime.UnixNano() {
 		t.Errorf("event time = %v, want %v", event.EventTime, wantTime)
 	}
-	if want := adsb.EventID("a1b2c3", 1.25, wantTime); event.EventID != want {
+	if want := model.DeterministicEventID("", "a1b2c3", wantTime, []byte(normalizerPayload)); event.EventID != want {
 		t.Errorf("event id = %q, want %q", event.EventID, want)
 	}
 	if string(event.RawJSON) != normalizerPayload {

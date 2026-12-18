@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 func validOptions() Options {
@@ -64,5 +66,25 @@ func TestProducerAllowsEmptyGroup(t *testing.T) {
 	o.ConsumerGroup = ""
 	if _, err := ProducerOptions(o); err != nil {
 		t.Errorf("producer should not require a consumer group: %v", err)
+	}
+}
+
+func TestSubscription(t *testing.T) {
+	for _, topic := range []string{TopicRaw, "custom.raw"} {
+		o := validOptions()
+		o.RawTopic = topic
+		opts, err := ConsumerOptions(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := kgo.NewClient(opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topics := c.GetConsumeTopics()
+		c.Close()
+		if len(topics) != 1 || topics[0] != topic {
+			t.Fatal(topics)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 // Summary is the KPI payload.
 type Summary struct {
+	LagAvailable    bool      `json:"lag_available"`
 	ThroughputEPS   float64   `json:"throughput_eps"`
 	LatencyP50MS    float64   `json:"latency_p50_ms"`
 	LatencyP95MS    float64   `json:"latency_p95_ms"`
@@ -71,6 +72,7 @@ type AircraftStat struct {
 
 // FlightStats aggregates active traffic.
 type FlightStats struct {
+	Unknown        uint64         `json:"unknown"`
 	ActiveAircraft uint64         `json:"active_aircraft"`
 	OnGround       uint64         `json:"on_ground"`
 	Airborne       uint64         `json:"airborne"`
@@ -243,15 +245,13 @@ func (s *Store) FlightStats(ctx context.Context) (FlightStats, error) {
 	var avg *float64
 
 	query, args := FlightTotalsQuery(cutoff)
-	if err := s.scanOne(ctx, query, args, &stats.ActiveAircraft, &stats.OnGround, &avg); err != nil {
+	if err := s.scanOne(ctx, query, args, &stats.ActiveAircraft, &stats.OnGround, &stats.Unknown, &avg); err != nil {
 		return FlightStats{}, fmt.Errorf("flight totals: %w", err)
 	}
 	if avg != nil {
 		stats.AvgAltitudeFt = finite(*avg)
 	}
-	if stats.ActiveAircraft >= stats.OnGround {
-		stats.Airborne = stats.ActiveAircraft - stats.OnGround
-	}
+	stats.Airborne = stats.ActiveAircraft - stats.OnGround - stats.Unknown
 
 	query, args = FlightTopQuery(cutoff, 10)
 	rows, err := s.conn.Query(ctx, query, args...)
@@ -365,6 +365,7 @@ func (l *LiveSource) Summary(ctx context.Context) (Summary, error) {
 		if err != nil {
 			l.logger.Warn("consumer lag unavailable", "error", err)
 		} else {
+			summary.LagAvailable = true
 			summary.TotalLag = lag.TotalLag
 		}
 	}

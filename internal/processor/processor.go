@@ -4,6 +4,7 @@ package processor
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 // Record is one consumed Kafka message.
 type Record struct {
+	Timestamp time.Time
 	Topic     string
 	Partition int32
 	Offset    int64
@@ -39,6 +41,7 @@ type Committer interface {
 
 // Publisher writes drift and DLQ messages back to Kafka.
 type Publisher interface {
+	Flush(context.Context) error
 	PublishTo(ctx context.Context, topic, key string, value []byte) error
 }
 
@@ -89,8 +92,10 @@ type Config struct {
 type Processor struct {
 	cfg Config
 
-	mu      sync.Mutex
-	pending map[int32]int64
+	mu        sync.Mutex
+	pending   map[int32]int64
+	alerts    []schema.Alert
+	published bool
 }
 
 // New validates dependencies and builds a processor.
@@ -127,15 +132,21 @@ func New(cfg Config) (*Processor, error) {
 // fails. Offsets are only committed after the ClickHouse writers acknowledge.
 func (p *Processor) Run(ctx context.Context, consumer Consumer) error {
 	for {
-		records, err := consumer.Poll(ctx)
+		pollCtx, cancel := context.WithTimeout(ctx, time.Second)
+		records, err := consumer.Poll(pollCtx)
+		idle := errors.Is(err, context.DeadlineExceeded) && pollCtx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if idle {
+			err = nil
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return fmt.Errorf("processor: poll: %w", err)
 		}
-		if len(records) == 0 {
-			continue
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := p.ProcessBatch(ctx, records); err != nil {
 			return err
@@ -156,15 +167,7 @@ func (p *Processor) ProcessBatch(ctx context.Context, records []Record) error {
 		p.track(rec)
 	}
 
-	for _, alert := range p.cfg.Deduplicator.Flush(p.cfg.Now(), false) {
-		if err := p.emitDrift(ctx, alert); err != nil {
-			return err
-		}
-	}
-	if err := p.flushSinks(ctx); err != nil {
-		return err
-	}
-	return p.commitPending(ctx)
+	return p.drain(ctx, false)
 }
 
 // Shutdown flushes buffered rows and pending dedup alerts, then commits.
@@ -172,6 +175,15 @@ func (p *Processor) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.drain(ctx, true)
+}
+
+// Forget discards offsets for partitions that are no longer owned.
+func (p *Processor) Forget(partitions []int32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, part := range partitions {
+		delete(p.pending, part)
+	}
 }
 
 // OnRevoked runs from the franz-go rebalance callback. It must finish before
@@ -184,11 +196,15 @@ func (p *Processor) OnRevoked(ctx context.Context) error {
 }
 
 func (p *Processor) drain(ctx context.Context, forceDedup bool) error {
-	for _, alert := range p.cfg.Deduplicator.Flush(p.cfg.Now(), forceDedup) {
+	p.alerts = append(p.alerts, p.cfg.Deduplicator.Flush(p.cfg.Now(), forceDedup)...)
+	for _, alert := range p.alerts {
 		if err := p.emitDrift(ctx, alert); err != nil {
 			return err
 		}
+		p.published = true
 	}
+	// Kafka and ClickHouse acknowledge independent writes. Start them together,
+	// then join every result before advancing any offset or releasing the lock.
 	if err := p.flushSinks(ctx); err != nil {
 		return err
 	}
@@ -199,6 +215,9 @@ func (p *Processor) processRecord(ctx context.Context, rec Record) error {
 	p.cfg.Metrics.IncIngested()
 
 	input := p.unwrap(rec)
+	if input.ingestedAt.IsZero() {
+		return p.toDLQ(ctx, rec, "invalid_value", errors.New("missing stable ingest timestamp"))
+	}
 
 	drifts, err := p.cfg.Detector.Inspect(input.raw)
 	if err != nil {
@@ -207,29 +226,42 @@ func (p *Processor) processRecord(ctx context.Context, rec Record) error {
 	for _, drift := range drifts {
 		p.cfg.Metrics.IncDrift()
 		if alert, ok := p.cfg.Deduplicator.Observe(drift, p.cfg.Now()); ok {
-			if err := p.emitDrift(ctx, alert); err != nil {
-				return err
-			}
+			p.alerts = append(p.alerts, alert)
 		}
 	}
 
-	event, err := p.cfg.Normalizer.Normalize(input.raw, input.ingestedAt)
+	origin := ""
+	if input.eventID == "" && input.eventTimeNS == 0 {
+		origin = fmt.Sprintf("%s/%d/%d", rec.Topic, rec.Partition, rec.Offset)
+	}
+	event, err := p.cfg.Normalizer.NormalizeWithOrigin(input.raw, input.ingestedAt, origin)
 	if err != nil {
 		return p.toDLQ(ctx, rec, errorCategory(err), err)
 	}
-	if input.eventID != "" {
-		event.EventID = input.eventID
-	}
+
 	if input.ingestedAtNS > 0 {
 		event.IngestedAtNS = input.ingestedAtNS
 	}
 	if input.eventTimeNS > 0 {
 		event.EventTime = time.Unix(0, input.eventTimeNS)
 	}
+	if input.eventID != "" {
+		event.EventID = input.eventID
+	} else if input.eventTimeNS > 0 {
+		event.EventID = model.DeterministicEventID("", event.ICAO24, event.EventTime, input.raw)
+	}
 	if err := p.cfg.Sinks.Telemetry.Add(ctx, event); err != nil {
 		return fmt.Errorf("telemetry sink: %w", err)
 	}
 	return nil
+}
+
+func validEventID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 type ingested struct {
@@ -250,7 +282,7 @@ func (p *Processor) unwrap(rec Record) ingested {
 	var env adsb.TelemetryEnvelope
 	if err := json.Unmarshal(rec.Value, &env); err == nil && len(env.RawPayload) > 0 {
 		now := p.cfg.Now()
-		at := now
+		at := rec.Timestamp
 		ingestedNS := int64(0)
 		if env.IngestedAtNS > 0 && env.IngestedAtNS <= now.Add(time.Hour).UnixNano() {
 			at = time.Unix(0, env.IngestedAtNS)
@@ -260,6 +292,9 @@ func (p *Processor) unwrap(rec Record) ingested {
 		if env.EventTimeNS > 0 && env.EventTimeNS <= maxEventTimeNS {
 			eventTimeNS = env.EventTimeNS
 		}
+		if !validEventID(env.EventID) {
+			env.EventID = ""
+		}
 		return ingested{
 			raw:          env.RawPayload,
 			ingestedAt:   at,
@@ -268,7 +303,7 @@ func (p *Processor) unwrap(rec Record) ingested {
 			eventTimeNS:  eventTimeNS,
 		}
 	}
-	return ingested{raw: rec.Value, ingestedAt: p.cfg.Now()}
+	return ingested{raw: rec.Value, ingestedAt: rec.Timestamp}
 }
 
 func (p *Processor) toDLQ(ctx context.Context, rec Record, category string, cause error) error {
@@ -299,6 +334,7 @@ func (p *Processor) toDLQ(ctx context.Context, rec Record, category string, caus
 	if err := p.cfg.Publisher.PublishTo(ctx, p.cfg.DLQTopic, key, blob); err != nil {
 		return fmt.Errorf("publish dlq: %w", err)
 	}
+	p.published = true
 	p.cfg.Metrics.IncDLQ()
 	return nil
 }
@@ -331,17 +367,42 @@ func (p *Processor) emitDrift(ctx context.Context, alert schema.Alert) error {
 }
 
 func (p *Processor) flushSinks(ctx context.Context) error {
-	var errs []error
-	if err := p.cfg.Sinks.Telemetry.Flush(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("telemetry flush: %w", err))
+	flush := func(name string, fn func(context.Context) error) error {
+		if err := fn(ctx); err != nil {
+			return fmt.Errorf("%s flush: %w", name, err)
+		}
+		return nil
 	}
-	if err := p.cfg.Sinks.Drift.Flush(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("drift flush: %w", err))
+	if !p.published {
+		// Ordinary batches only contain telemetry. Keep the empty writer checks
+		// for buffered rows left over from a previous failed drain.
+		return errors.Join(
+			flush("telemetry", p.cfg.Sinks.Telemetry.Flush),
+			flush("drift", p.cfg.Sinks.Drift.Flush),
+			flush("dlq", p.cfg.Sinks.DLQ.Flush),
+		)
 	}
-	if err := p.cfg.Sinks.DLQ.Flush(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("dlq flush: %w", err))
+
+	var wg sync.WaitGroup
+	var broker, dlq, drift error
+	wg.Go(func() { broker = flush("publisher", p.cfg.Publisher.Flush) })
+	wg.Go(func() { dlq = flush("dlq", p.cfg.Sinks.DLQ.Flush) })
+	if len(p.alerts) != 0 {
+		wg.Go(func() { drift = flush("drift", p.cfg.Sinks.Drift.Flush) })
+	} else {
+		drift = flush("drift", p.cfg.Sinks.Drift.Flush)
 	}
-	return errors.Join(errs...)
+	telemetry := flush("telemetry", p.cfg.Sinks.Telemetry.Flush)
+	wg.Wait()
+
+	if broker != nil {
+		// A later flush cannot establish delivery of a previously rejected message.
+		clear(p.pending)
+	} else {
+		p.published = false
+		p.alerts = nil
+	}
+	return errors.Join(broker, telemetry, drift, dlq)
 }
 
 func (p *Processor) track(rec Record) {

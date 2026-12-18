@@ -338,3 +338,16 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestNoAcknowledgementOnFailure(t *testing.T) {
+	conn := &fakeConn{failSends: 1, sendErr: errors.New("unavailable")}
+	acknowledged := 0
+	w := testWriter(t, conn, WriterConfig[model.TelemetryEvent]{MaxRows: 1, OnRows: func(rows []model.TelemetryEvent) { acknowledged += len(rows) }})
+	ctx := context.Background()
+	if err := w.Add(ctx, sampleEvent("one")); err == nil || acknowledged != 0 {
+		t.Fatal(err, acknowledged)
+	}
+	if err := w.Close(ctx); err != nil || acknowledged != 1 {
+		t.Fatal(err, acknowledged)
+	}
+}

@@ -23,6 +23,7 @@ type Options struct {
 	Brokers               []string
 	ClientID              string
 	ConsumerGroup         string
+	RawTopic              string
 	FetchMaxBytes         int32
 	SessionTimeout        time.Duration
 	Compression           string
@@ -71,7 +72,7 @@ func ProducerOptions(o Options) ([]kgo.Opt, error) {
 	}
 	linger := o.ProducerLinger
 	if linger == 0 {
-		linger = 5 * time.Millisecond
+		linger = time.Millisecond
 	}
 	buffered := o.MaxBufferedRecords
 	if buffered == 0 {
@@ -122,11 +123,14 @@ func ConsumerOptions(o Options) ([]kgo.Opt, error) {
 	if err := o.validate(true); err != nil {
 		return nil, fmt.Errorf("consumer options: %w", err)
 	}
+	if o.RawTopic == "" {
+		o.RawTopic = TopicRaw
+	}
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(o.Brokers...),
 		kgo.ClientID(o.ClientID),
 		kgo.ConsumerGroup(o.ConsumerGroup),
-		kgo.ConsumeTopics(TopicRaw),
+		kgo.ConsumeTopics(o.RawTopic),
 		kgo.DisableAutoCommit(),
 		kgo.Balancers(kgo.CooperativeStickyBalancer()),
 	}

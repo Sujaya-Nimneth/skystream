@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"skystream/internal/model"
 )
 
 type fakeClock struct {
@@ -96,7 +98,7 @@ func TestFetchValidFeed(t *testing.T) {
 	if first.EventTimeNS != wantTime.UnixNano() {
 		t.Errorf("event time = %d, want %d", first.EventTimeNS, wantTime.UnixNano())
 	}
-	if first.EventID != EventID("a1b2c3", 1.25, wantTime) {
+	if first.EventID != model.DeterministicEventID("", "a1b2c3", wantTime, first.RawPayload) {
 		t.Errorf("event id = %q", first.EventID)
 	}
 	if err := first.Validate(); err != nil {
@@ -419,5 +421,45 @@ func TestFetchMillisecondTimestamp(t *testing.T) {
 	want := time.Unix(0, 1797098271501*int64(time.Millisecond))
 	if envs[0].EventTimeNS != want.UnixNano() {
 		t.Errorf("event time = %v, want %v", time.Unix(0, envs[0].EventTimeNS), want)
+	}
+}
+
+func TestProbeAndMalformedResponsesDoNotSuppressSnapshot(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(304)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		if calls == 2 {
+			fmt.Fprint(w, "{")
+			return
+		}
+		fmt.Fprint(w, validFeed)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv.URL, nil)
+	ctx := context.Background()
+	if err := c.Probe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.FetchRegion(ctx, c.regions[0]); err == nil {
+		t.Fatal("expected malformed feed")
+	}
+	rows, nm, err := c.FetchRegion(ctx, c.regions[0])
+	if err != nil || nm || len(rows) != 2 {
+		t.Fatal(err, nm, len(rows))
+	}
+}
+
+func TestPayloadIdentityAndTimestampBounds(t *testing.T) {
+	rows, _, err := parseFeed([]byte(`{"now":1700000000000,"ac":[{"hex":"abc123","lat":1},{"hex":"abc123","lat":2}]}`), DefaultRegions[0], time.Now())
+	if err != nil || len(rows) != 2 || rows[0].EventID == rows[1].EventID {
+		t.Fatal(rows, err)
+	}
+	if !ParseObservedTime(1700000000000).Equal(ParseObservedTime(1700000000)) || !ParseObservedTime(1e18).IsZero() {
+		t.Fatal("timestamp policy")
 	}
 }

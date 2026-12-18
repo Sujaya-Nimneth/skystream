@@ -6,16 +6,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_COMPOSE="$ROOT/docker-compose.yml"
 BENCH_OVERRIDE="$ROOT/scripts/bench.override.yml"
-GROUP="${SKYSTREAM_BENCH_GROUP:-skystream-bench}"
-BROKERS="${SKYSTREAM_BROKERS:-redpanda:9092}"
-TOPIC="telemetry.raw"
-METRICS_URL="${SKYSTREAM_PROCESSOR_METRICS:-http://127.0.0.1:8081/metrics}"
+export SKYSTREAM_CLICKHOUSE_DATABASE=skystream SKYSTREAM_KAFKA_RAW_TOPIC=telemetry.raw
+GROUP=skystream-bench
+BROKERS=redpanda:9092
+TOPIC=telemetry.raw
+PROJECT="skystream-test-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
 
-compose() { docker compose -f "$BASE_COMPOSE" "$@"; }
-compose_bench() { docker compose -f "$BASE_COMPOSE" -f "$BENCH_OVERRIDE" "$@"; }
+compose() { docker compose -p "$PROJECT" -f "$BASE_COMPOSE" -f "$BENCH_OVERRIDE" "$@"; }
+
 
 ch() { compose exec -T clickhouse clickhouse-client --query "$1"; }
-ch_multi() { compose exec -T clickhouse clickhouse-client --multiquery --query "$1"; }
 
 scalar() { ch "$1" | tr -d '[:space:]'; }
 
@@ -32,7 +32,7 @@ wait_clickhouse() {
 
 wait_ready() {
   local timeout="${1:-90}" start=$SECONDS
-  until curl -fsS "http://127.0.0.1:8081/readyz" >/dev/null 2>&1; do
+  until PROCESSOR_URL="http://$(compose port processor 8080 2>/dev/null)" && curl --max-time 3 -fsS "$PROCESSOR_URL/readyz" >/dev/null 2>&1; do
     if (( SECONDS - start > timeout )); then
       echo "processor not ready" >&2
       return 1
@@ -45,7 +45,7 @@ wait_lag() {
   local timeout="${1:-300}" start=$SECONDS lag=""
   while (( SECONDS - start < timeout )); do
     lag=$(compose exec -T redpanda rpk group describe "$GROUP" --brokers "$BROKERS" 2>/dev/null |
-      awk '/TOTAL-LAG/{print $2; exit}' || true)
+      awk -v topic="$SKYSTREAM_KAFKA_RAW_TOPIC" '/TOTAL-LAG/{lag=$2} $1==topic && $3 ~ /^[0-9]+$/ {committed=1} END {if (committed) print lag}' || true)
     if [ "$lag" = "0" ]; then
       return 0
     fi
@@ -55,27 +55,39 @@ wait_lag() {
   return 1
 }
 
-stop_extras() {
-  compose stop ingestor dashboard >/dev/null 2>&1 || true
+cleanup() {
+  if [ -n "${sampler:-}" ]; then kill "$sampler" 2>/dev/null || true; fi
+  compose --profile bench down -v --remove-orphans --rmi local >&2
+  rm -rf "$TMP_DIR"
 }
 
 reset_pipeline() {
-  compose stop processor >/dev/null 2>&1 || true
-  compose exec -T redpanda rpk group delete "$GROUP" --brokers "$BROKERS" >/dev/null 2>&1 || true
-  compose exec -T redpanda rpk topic delete "$TOPIC" --brokers "$BROKERS" >/dev/null 2>&1 || true
-  compose exec -T redpanda rpk topic create "$TOPIC" --brokers "$BROKERS" -p 6 -r 1 \
-    -c retention.ms=86400000 -c cleanup.policy=delete >/dev/null
-  ch_multi "TRUNCATE TABLE skystream.telemetry_events;
-    TRUNCATE TABLE skystream.latency_rollups_1m;
-    TRUNCATE TABLE skystream.schema_drift_events;
-    TRUNCATE TABLE skystream.dlq_events;"
-  compose_bench up -d --no-build processor >/dev/null
+  compose down -v >&2
+  compose up -d --no-build processor >&2
   wait_ready 120
+  METRICS_URL="$PROCESSOR_URL/metrics"
 }
 
-restore_stack() {
-  compose up -d --no-build --force-recreate processor >/dev/null 2>&1 || true
-  compose up -d --no-build ingestor dashboard >/dev/null 2>&1 || true
+restart_count() {
+  docker inspect -f '{{.RestartCount}}' "$(compose ps -q processor)"
+}
+
+# Replays may add rows to either DLQ. Count each input coordinate once.
+dlq_stats() {
+  local rows unique kafka
+  rows=$(scalar "SELECT count() FROM skystream.dlq_events")
+  unique=$(scalar "SELECT uniqExact(topic,kafka_partition,kafka_offset) FROM skystream.dlq_events")
+  kafka=$(compose exec -T redpanda timeout 30 rpk topic consume telemetry.dlq -o :end -f '%v\n' --brokers "$BROKERS" |
+    python3 -c 'import json,sys; print(len({(r["topic"],r["partition"],r["offset"]) for r in map(json.loads,sys.stdin)}))') || return 1
+  echo "$unique $kafka $((rows-unique))"
+}
+
+reconciled() {
+  [ "$1" -eq "$2" ] && [ "$3" -eq "$4" ] && [ "$3" -eq "$5" ]
+}
+
+valid_drift() {
+  [[ "$1" == $'lat\tnull_spike\t1\nmystery\tnew_field\t50\nseen\ttype_mismatch\t50' ]]
 }
 
 run_loadgen() {
@@ -124,7 +136,7 @@ start_sampler() {
   local out="$1"
   (
     while :; do
-      ts=$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time() * 1e9))')
+      ts=$(python3 -c 'import time; print(time.time_ns())')
       body=$(curl -fsS "$METRICS_URL" 2>/dev/null || true)
       rss=$(printf '%s\n' "$body" | awk '/^process_resident_memory_bytes /{print $2; exit}')
       cpu=$(printf '%s\n' "$body" | awk '/^process_cpu_seconds_total /{print $2; exit}')
@@ -161,6 +173,22 @@ if len(rows) > 1:
         cpu_percent = max(0.0, (rows[-1][2] - rows[0][2]) / elapsed * 100)
 print(f"{peak_rss_mb:.1f} {cpu_percent:.1f}")
 PY
+}
+
+# Use the full-run histogram, not the rolling tracker. A processor restart
+# resets counters, so reject incomplete measurements.
+ack_stats() {
+  curl -fsS --max-time 5 "$METRICS_URL" | awk -v expected="$1" '
+    $1 == "skystream_e2e_latency_ms_count" { n=$2 }
+    $1 == "skystream_e2e_latency_ms_sum" { total=$2 }
+    $1 == "skystream_e2e_latency_ms_bucket{le=\"10\"}" { fast=$2 }
+    END {
+      if (!n || n != expected || total == "" || fast == "") {
+        print "Acknowledgement histogram incomplete" > "/dev/stderr"
+        exit 1
+      }
+      printf "%.2f %.1f\n", total/n, 100*fast/n
+    }'
 }
 
 latency_stats() {

@@ -215,6 +215,7 @@ func (c *Client) Run(ctx context.Context, out chan<- TelemetryEnvelope) error {
 // decide whether to fall back to synthetic traffic.
 func (c *Client) Probe(ctx context.Context) error {
 	_, _, err := c.FetchRegion(ctx, c.regions[0])
+	c.setETag(c.regions[0].Name, "")
 	return err
 }
 
@@ -241,13 +242,11 @@ func (c *Client) fetchOnce(ctx context.Context, endpoint, etag string, region Re
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read feed: %w", err)
 		}
-		if tag := resp.Header.Get("ETag"); tag != "" {
-			c.setETag(region.Name, tag)
-		}
 		envs, skipped, err := parseFeed(body, region, ingestedAt)
 		if err != nil {
 			return nil, false, 0, &permanentError{err}
 		}
+		c.setETag(region.Name, resp.Header.Get("ETag"))
 		if skipped > 0 {
 			c.logger.Debug("skipped malformed aircraft", "region", region.Name, "skipped", skipped)
 		}
@@ -342,22 +341,18 @@ func parseFeed(body []byte, region Region, ingestedAt time.Time) ([]TelemetryEnv
 			skipped++
 			continue
 		}
-		seenPos := 0.0
-		if meta.SeenPos != nil {
-			seenPos = *meta.SeenPos
-		}
 		observed := f.Now
 		if meta.Now != nil {
 			observed = *meta.Now
 		}
-		eventTime := parseObservedTime(observed)
+		eventTime := ParseObservedTime(observed)
 		if eventTime.IsZero() {
 			eventTime = ingestedAt
 		}
 		icao24 := strings.ToLower(meta.Hex)
 
 		envs = append(envs, TelemetryEnvelope{
-			EventID:      EventID(icao24, seenPos, eventTime),
+			EventID:      model.DeterministicEventID("", icao24, eventTime, raw),
 			ICAO24:       icao24,
 			Source:       source,
 			IngestedAtNS: ingestedAt.UnixNano(),
@@ -368,11 +363,11 @@ func parseFeed(body []byte, region Region, ingestedAt time.Time) ([]TelemetryEnv
 	return envs, skipped, nil
 }
 
-// parseObservedTime accepts seconds or milliseconds since the epoch. The
+// ParseObservedTime accepts seconds or milliseconds since the epoch. The
 // adsb.lol v2 feed reports milliseconds; other feeds use seconds.
-func parseObservedTime(value float64) time.Time {
+func ParseObservedTime(value float64) time.Time {
 	switch {
-	case value <= 0:
+	case value <= 0 || value > 4102444800000 || (value > 4102444800 && value < 1e11):
 		return time.Time{}
 	case value >= 1e11:
 		return time.UnixMilli(int64(value))

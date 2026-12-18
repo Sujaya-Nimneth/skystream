@@ -100,7 +100,7 @@ func Default() Config {
 			SessionTimeout:        30 * time.Second,
 			Compression:           "zstd",
 			ProducerBatchMaxBytes: 1 << 20,
-			ProducerLinger:        5 * time.Millisecond,
+			ProducerLinger:        time.Millisecond,
 			MaxBufferedRecords:    10_000,
 		},
 		ClickHouse: ClickHouseConfig{

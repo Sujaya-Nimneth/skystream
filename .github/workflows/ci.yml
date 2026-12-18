@@ -34,3 +34,16 @@ jobs:
 
       - name: go test
         run: go test -race ./...
+
+      - name: Check reconciliation failures
+        run: bash scripts/check_test.sh
+
+      - name: Check dashboard stream updates
+        run: node scripts/dashboard_test.js
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: make integration

@@ -3,7 +3,6 @@ name: skystream
 services:
   redpanda:
     image: redpandadata/redpanda:v24.2.18
-    container_name: skystream-redpanda
     command:
       - redpanda
       - start
@@ -31,7 +30,6 @@ services:
 
   redpanda-init:
     image: redpandadata/redpanda:v24.2.18
-    container_name: skystream-redpanda-init
     depends_on:
       redpanda:
         condition: service_healthy
@@ -66,7 +64,6 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
-    container_name: skystream-clickhouse
     ports:
       - "8123:8123"
       - "9000:9000"
@@ -91,7 +88,6 @@ services:
       context: .
       args:
         CMD: ingestor
-    container_name: skystream-ingestor
     depends_on:
       redpanda:
         condition: service_healthy
@@ -108,7 +104,6 @@ services:
       context: .
       args:
         CMD: processor
-    container_name: skystream-processor
     depends_on:
       redpanda-init:
         condition: service_completed_successfully
@@ -126,7 +121,6 @@ services:
       context: .
       args:
         CMD: dashboard
-    container_name: skystream-dashboard
     depends_on:
       clickhouse:
         condition: service_started

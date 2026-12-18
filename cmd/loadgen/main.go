@@ -9,7 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"math"
+
 	"os"
 	"os/signal"
 	"strings"
@@ -93,18 +93,13 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if *duration > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *duration)
-		defer cancel()
-	}
-
 	total := int64(-1)
 	if *duration > 0 {
 		total = int64(float64(*rate) * duration.Seconds())
 	}
 	counts := &counters{}
-	ratePerWorker := int(math.Max(1, float64(*rate)/float64(*workers)))
+	start := time.Now()
+	failures := make(chan error, *workers)
 
 	logger.Info("loadgen started",
 		"rate", *rate,
@@ -130,8 +125,9 @@ func run() error {
 		wg.Add(1)
 		go func(id int, gen *generator, count int64) {
 			defer wg.Done()
-			if err := runWorker(ctx, producer, gen, count, ratePerWorker, counts); err != nil && !errors.Is(err, context.Canceled) {
-				logger.Error("worker stopped", "worker", id, "error", err)
+			if err := runWorker(ctx, producer, gen, count, *rate, *workers, id, start, counts); err != nil && !errors.Is(err, context.Canceled) {
+				failures <- fmt.Errorf("worker %d: %w", id, err)
+				stop()
 			}
 		}(w, gen, count)
 	}
@@ -143,7 +139,14 @@ func run() error {
 		return fmt.Errorf("producer shutdown: %w", err)
 	}
 
+	close(failures)
+	if err := <-failures; err != nil {
+		return err
+	}
 	valid, drift, corrupt := counts.snapshot()
+	if total >= 0 && valid+drift+corrupt != total {
+		return errors.New("loadgen interrupted")
+	}
 	logger.Info("loadgen stopped",
 		"valid", valid,
 		"drift", drift,
@@ -153,13 +156,14 @@ func run() error {
 	return nil
 }
 
-func runWorker(ctx context.Context, pub adsb.Publisher, gen *generator, count int64, ratePerWorker int, counts *counters) error {
-	const tickInterval = 10 * time.Millisecond
-	perTick := int(math.Ceil(float64(ratePerWorker) * tickInterval.Seconds()))
-	if perTick < 1 {
-		perTick = 1
-	}
+// workerBudget distributes whole events round-robin from one elapsed-time clock.
+func workerBudget(elapsed time.Duration, rate, workers, id int) int64 {
+	total := int64(elapsed/time.Second)*int64(rate) + int64(elapsed%time.Second)*int64(rate)/int64(time.Second)
+	return (total + int64(workers-1-id)) / int64(workers)
+}
 
+func runWorker(ctx context.Context, pub adsb.Publisher, gen *generator, count int64, rate, workers, id int, start time.Time, counts *counters) error {
+	const tickInterval = 10 * time.Millisecond
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
@@ -174,12 +178,12 @@ func runWorker(ctx context.Context, pub adsb.Publisher, gen *generator, count in
 		case <-ticker.C:
 		}
 
-		n := perTick
-		if count >= 0 && emitted+int64(n) > count {
-			n = int(count - emitted)
+		target := workerBudget(time.Since(start), rate, workers, id)
+		if count >= 0 && target > count {
+			target = count
 		}
-		now := time.Now()
-		for i := 0; i < n; i++ {
+		for emitted < target {
+			now := time.Now()
 			env, kind := gen.Next(now)
 			blob, err := json.Marshal(env)
 			if err != nil {

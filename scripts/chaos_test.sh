@@ -5,10 +5,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_DIR="$(mktemp -d)"
-stop_extras
-trap 'restore_stack; rm -rf "$TMP_DIR"' EXIT
+trap cleanup EXIT
 
-compose_bench build processor >/dev/null
+compose build processor >/dev/null
 compose --profile bench build loadgen >/dev/null
 
 echo "# skystream chaos verification"
@@ -36,7 +35,6 @@ compose stop clickhouse >/dev/null
 sleep 15
 compose start clickhouse >/dev/null
 wait_clickhouse 120
-compose_bench up -d --no-build processor >/dev/null
 wait_ready 120
 
 if ! wait "$loadgen_pid"; then
@@ -47,11 +45,11 @@ wait_lag 300
 
 read -r valid drift corrupt seconds < <(parse_loadgen "$loadgen_log")
 persisted=$(scalar "SELECT uniqExact(event_id) FROM skystream.telemetry_events")
-dlq=$(scalar "SELECT count() FROM skystream.dlq_events")
-restarts=$(docker inspect -f '{{.RestartCount}}' skystream-processor)
+read -r dlq broker_dlq duplicates < <(dlq_stats)
+restarts=$(restart_count)
 
 outage_result="PASS"
-if [ "$persisted" -ne "$((valid + drift))" ]; then
+if ! reconciled "$persisted" "$((valid + drift))" "$corrupt" "$dlq" "$broker_dlq"; then
   outage_result="FAIL"
 fi
 
@@ -61,7 +59,7 @@ echo "- Outage duration: 15s at 5,000 events/sec"
 echo "- Produced valid: $((valid + drift))"
 echo "- Persisted unique: $persisted"
 echo "- Produced corrupt: $corrupt"
-echo "- DLQ rows: $dlq"
+echo "- DLQ unique in ClickHouse / Kafka: $dlq / $broker_dlq (extra ClickHouse rows: $duplicates)"
 echo "- Final consumer lag: 0"
 echo "- Processor restarts during recovery: $restarts"
 echo "- Zero-loss reconciliation: **$outage_result**"
@@ -70,7 +68,7 @@ echo
 # ---------------------------------------------------------------- Scenario B
 echo "Running scenario B: poison pills and drift storm..." >&2
 reset_pipeline
-restart_before=$(docker inspect -f '{{.RestartCount}}' skystream-processor)
+restart_before=$(restart_count)
 
 python3 - "$TMP_DIR/inject.txt" <<'PY'
 import sys
@@ -87,16 +85,16 @@ PY
 compose exec -T redpanda rpk topic produce "$TOPIC" --brokers "$BROKERS" -k chaos \
   <"$TMP_DIR/inject.txt" >/dev/null
 
-sleep 4
-ready_status=$(curl -fsS "http://127.0.0.1:8081/readyz" 2>/dev/null || true)
-restart_after=$(docker inspect -f '{{.RestartCount}}' skystream-processor)
+wait_lag 60
+ready_status=$(curl -fsS "$PROCESSOR_URL/readyz" 2>/dev/null || true)
+restart_after=$(restart_count)
 
 compose stop processor >/dev/null
-sleep 2
+read -r dlq_unique broker_dlq duplicates < <(dlq_stats)
 
 persisted=$(scalar "SELECT uniqExact(event_id) FROM skystream.telemetry_events")
 dlq_total=$(scalar "SELECT count() FROM skystream.dlq_events")
-dlq_malformed=$(scalar "SELECT count() FROM skystream.dlq_events WHERE error_category = 'malformed_json'")
+dlq_malformed=$(scalar "SELECT uniqExact(topic,kafka_partition,kafka_offset) FROM skystream.dlq_events WHERE error_category = 'malformed_json'")
 drift_rows=$(scalar "SELECT count() FROM skystream.schema_drift_events")
 drift_detail=$(ch "SELECT field_path, drift_kind, occurrence_count
   FROM skystream.schema_drift_events ORDER BY field_path, drift_kind FORMAT TSV")
@@ -104,7 +102,8 @@ drift_detail=$(ch "SELECT field_path, drift_kind, occurrence_count
 storm_result="PASS"
 if [ "$ready_status" != "ready" ] || [ "$restart_after" != "$restart_before" ] ||
   [ "$dlq_malformed" -ne 20 ] || [ "$persisted" -ne 1100 ] ||
-  [ "$drift_rows" -lt 3 ] || [ "$drift_rows" -gt 5 ]; then
+  ! reconciled "$persisted" 1100 20 "$dlq_unique" "$broker_dlq" ||
+  ! valid_drift "$drift_detail"; then
   storm_result="FAIL"
 fi
 
@@ -114,7 +113,7 @@ echo "- Injected: 50 new-field, 50 type-mismatch, 1,000 null/valid messages, 20 
 echo "- Processor ready before shutdown: ${ready_status:-no}"
 echo "- Processor restarts: $((restart_after - restart_before))"
 echo "- Persisted unique: $persisted (expected 1,100)"
-echo "- DLQ rows: $dlq_total (malformed: $dlq_malformed, expected 20)"
+echo "- DLQ rows: $dlq_total (unique malformed: $dlq_malformed, Kafka: $broker_dlq, expected 20)"
 echo "- Drift alert rows: $drift_rows (expected 3 aggregated signatures)"
 echo
 echo '```'
@@ -123,3 +122,5 @@ echo '```'
 echo
 echo "- No alert flooding and no processor crash: **$storm_result**"
 echo
+
+[[ "$outage_result" == PASS && "$storm_result" == PASS ]]
